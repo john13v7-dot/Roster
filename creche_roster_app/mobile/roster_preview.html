@@ -2358,7 +2358,8 @@
   }
   function leaveFromDoc(doc) { return { name: doc.name, start: doc.start, end: doc.end || null, kind: doc.kind || 'Leave' }; }
   function overrideFromTransferDoc(doc) {
-    return { name: doc.name, start: doc.start, end: doc.end || null, slot: doc.slot || null, text: doc.text || '' };
+    var note = doc.swap && doc.swapWith ? 'swapped with ' + doc.swapWith : doc.manual ? 'adjusted' : '';
+    return { name: doc.name, start: doc.start, end: doc.end || null, slot: doc.slot || null, text: doc.text || '', note: note };
   }
   function dutyOverrideFromDoc(doc) { return { name: doc.name, week: doc.week, duty: doc.duty }; }
   function seedNewJoinerHistory(staff, history) {
@@ -2410,7 +2411,7 @@
         if (!label) return;
         var daysOut = week.days.map(function (d) {
           var c = week.cells.get(cellKey(key, d));
-          return { text: c.text || '', kind: c.kind, adjusted: !!c.adjusted, cover_for: c.cover_for || [] };
+          return { text: c.text || '', kind: c.kind, adjusted: !!c.adjusted, cover_for: c.cover_for || [], note: c.note || '' };
         });
         people.push({ name: label, role: st.role, days: daysOut });
         if (st.role !== 'vacant' && week.days.some(function (d) {
@@ -2574,9 +2575,14 @@
           // away. Judging it by "most days of the week" goes wrong as soon as
           // someone covers on more days than they are normal.
           var all = [], clean = [];
+          // A day the manager changed by hand (a swap, an adjusted shift) says
+          // nothing about the person's normal shift.
+          var manualDay = function (dd) {
+            return inputs.overrides.some(function (o) { return o.note && o.name === st.name && o.end && o.start <= dd && dd <= o.end; });
+          };
           week.days.forEach(function (dd) {
             var c = week.cells.get(cellKey(ks[0], dd));
-            if (c && c.kind === 'shift') { all.push(c.slot); if (!awayOn[dd]) clean.push(c.slot); }
+            if (c && c.kind === 'shift') { all.push(c.slot); if (!awayOn[dd] && !manualDay(dd)) clean.push(c.slot); }
           });
           var pool = clean.length ? clean : all;
           if (!pool.length) return;
@@ -2613,12 +2619,31 @@
     }
     inputs = Object.assign({}, inputs, { soft_slots: soft });
 
+    // Keep a manually swapped / adjusted shift coloured for as long as the
+    // adjustment exists (it is saved into the roster at once, so it would
+    // otherwise look unchanged).
+    function markManual(roster) {
+      inputs.overrides.forEach(function (o) {
+        if (!o.note || !o.slot || !o.end) return;
+        roster.weeks.forEach(function (week) {
+          week.days.forEach(function (d) {
+            if (d < o.start || d > o.end) return;
+            roster.staff_keys.forEach(function (ks) {
+              if (ks[1].name !== o.name) return;
+              var cell = week.cells.get(cellKey(ks[0], d));
+              if (cell && cell.kind === 'shift' && cell.slot === o.slot) { cell.adjusted = true; cell.note = o.note; }
+            });
+          });
+        });
+      });
+    }
+
     var MAX_ROUNDS = 10;
     var pins = [];
     var roster = buildRoster(inputs);
     for (var i = 0; i < MAX_ROUNDS; i++) {
       var newCorrections = findCorrections(roster);
-      if (!newCorrections.length) { clearStaleAdjusted(roster); markChanges(roster); markCover(roster); return roster; }
+      if (!newCorrections.length) { clearStaleAdjusted(roster); markChanges(roster); markCover(roster); markManual(roster); return roster; }
       pins = pins.concat(newCorrections);
       var protectedInputs = Object.assign({}, inputs, { overrides: inputs.overrides.concat(pins) });
       roster = buildRoster(protectedInputs);
@@ -2626,6 +2651,7 @@
     clearStaleAdjusted(roster);
     markChanges(roster);
     markCover(roster);
+    markManual(roster);
     return roster;
   }
 
@@ -2869,7 +2895,8 @@
         p.days.forEach(function(dcell, di){
           var pill = document.createElement('div');
           pill.className = 'daypill ' + pillClass(dcell.kind, dcell.text, dcell.adjusted);
-          if(dcell.cover_for && dcell.cover_for.length) pill.title = 'Covering for ' + dcell.cover_for.join(', ');
+          if(dcell.note) pill.title = dcell.note;
+          else if(dcell.cover_for && dcell.cover_for.length) pill.title = 'Covering for ' + dcell.cover_for.join(', ');
           var lbl = document.createElement('div');
           lbl.className = 'dlabel';
           lbl.textContent = week.day_names[di];
@@ -2878,10 +2905,10 @@
           txt.textContent = dcell.text || '—';
           pill.appendChild(lbl);
           pill.appendChild(txt);
-          if(dcell.cover_for && dcell.cover_for.length){
+          if((dcell.cover_for && dcell.cover_for.length) || dcell.note){
             var cv = document.createElement('div');
             cv.style.cssText = 'font-size:9px;line-height:1.1;margin-top:2px;font-weight:700;color:var(--adjusted-ink);';
-            cv.textContent = 'covers ' + dcell.cover_for.join(', ');
+            cv.textContent = dcell.note || ('covers ' + dcell.cover_for.join(', '));
             pill.appendChild(cv);
           }
           pills.appendChild(pill);
@@ -4961,7 +4988,7 @@
         var isStatic4 = st4 && st4.role === 'static';
         if(isStatic4 && !value4){ formErr.textContent = 'Type the hours (e.g. 10:00 - 2:00) or OFF.'; formSave.disabled=false; return; }
         var overrideDoc = { name: staff4, start: date4, end: date4, createdAt: todayISO() };
-        if(isStatic4){ overrideDoc.text = value4; } else { overrideDoc.slot = value4; }
+        if(isStatic4){ overrideDoc.text = value4; } else { overrideDoc.slot = value4; overrideDoc.manual = true; }
         var okAs = await confirmChange('Adjusting ' + staff4 + '’s shift', staff4, function(){
           transferDocs.push(Object.assign({_id: '__preview__'}, overrideDoc));
         });

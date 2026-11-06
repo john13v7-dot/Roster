@@ -58,6 +58,7 @@ def _override_from_transfer_doc(doc: Dict[str, Any]) -> Override:
         end=parse_date(doc["end"]) if doc.get("end") else None,
         slot=doc.get("slot") or None,
         text=doc.get("text") or "",
+        note=(f"swapped with {doc['swapWith']}" if doc.get("swap") and doc.get("swapWith") else "adjusted" if doc.get("manual") else ""),
     )
 
 

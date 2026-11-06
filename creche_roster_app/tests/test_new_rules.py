@@ -430,3 +430,52 @@ class CoverColouringUshaCase(unittest.TestCase):
         flags = [w.cells[(keys["Usha"], d)].adjusted for d in w.days]
         self.assertEqual(flags, [False, True, True, True, False])
         self.assertEqual(w.cells[(keys["Usha"], w.days[1])].cover_for, ["Irene", "Arantza"])
+
+
+class ManualAdjustmentStaysColoured(unittest.TestCase):
+    def test_swap_and_adjust_shift_cells_are_coloured_and_say_why(self):
+        from creche_roster.engine import build_protected_roster, extract_locked_slots
+        from creche_roster.models import Override
+        inp = inputs(date(2026, 11, 9), 2)
+        base = build_roster(inp)
+        locked = extract_locked_slots(base)
+        d = date(2026, 11, 13)
+        keys = {st.name: k for k, st in base.staff_keys}
+        a, b = "Hanny", "Deoshree"
+        sa = base.weeks[0].cells[(keys[a], d)].slot
+        sb = base.weeks[0].cells[(keys[b], d)].slot
+        self.assertNotEqual(sa, sb)
+        ov = [Override(a, d, d, sb, note=f"swapped with {b}"), Override(b, d, d, sa, note=f"swapped with {a}")]
+        # the swap is already saved into the lock, as it is after Apply
+        locked[a][d.isoformat()] = sb
+        locked[b][d.isoformat()] = sa
+        r = build_protected_roster(dataclasses.replace(inp, overrides=ov), locked, [])
+        ca, cb = r.weeks[0].cells[(keys[a], d)], r.weeks[0].cells[(keys[b], d)]
+        self.assertEqual((ca.slot, cb.slot), (sb, sa))
+        self.assertTrue(ca.adjusted and cb.adjusted)
+        self.assertEqual(ca.note, f"swapped with {b}")
+        # and an unrelated day of the same people is not coloured
+        other = r.weeks[0].cells[(keys[a], date(2026, 11, 12))]
+        self.assertFalse(other.adjusted)
+
+
+class SwapDoesNotColourTheRestOfTheWeek(unittest.TestCase):
+    def test_a_swapped_friday_is_not_taken_as_the_persons_normal_shift(self):
+        from creche_roster.engine import mark_cover
+        from creche_roster.models import Assignment, Override
+        base = build_roster(inputs(date(2026, 11, 9), 1))
+        w = base.weeks[0]
+        keys = {st.name: k for k, st in base.staff_keys}
+        for n in ("David", "Irene", "Arantza"):
+            for d in w.days:
+                w.cells[(keys[n], d)].adjusted = False
+        for d in w.days[:3]:
+            w.cells[(keys["Irene"], d)] = Assignment("leave", text="Holiday")
+        for i, d in enumerate(w.days):
+            w.cells[(keys["David"], d)] = Assignment("shift", "late" if i >= 3 else "early", "x")
+        swap = [Override("David", w.days[3], w.days[4], "late", note="swapped with Irene")]
+        mark_cover(base, swap)
+        flags = [w.cells[(keys["David"], d)].adjusted for d in w.days]
+        # Mon-Wed he is on his normal early shift while Irene is away: not coloured
+        # as "covering" just because the two swapped days happen to be late.
+        self.assertEqual(flags, [False] * 5)

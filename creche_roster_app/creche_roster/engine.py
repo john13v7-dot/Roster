@@ -1515,7 +1515,7 @@ def extract_locked_slots(
     return out
 
 
-def mark_cover(roster: Roster) -> None:
+def mark_cover(roster: Roster, overrides=()) -> None:
     """Also highlight a day where someone works a different shift from
     the rest of their own week while a colleague is away - they are
     covering. The colleague must have been working that week (a
@@ -1552,7 +1552,11 @@ def mark_cover(roster: Roster) -> None:
             # soon as someone covers on more days than they are normal.
             shifts = {d: week.cells[(key, d)].slot for d in week.days
                       if (key, d) in week.cells and week.cells[(key, d)].kind == "shift"}
-            clean = [shifts[d] for d in week.days if d in shifts and d not in away_on]
+            # A day the manager changed by hand (a swap, an adjusted shift) says
+            # nothing about the person's normal shift.
+            manual_days = {d for o in overrides if o.note and o.name == st.name and o.end is not None
+                           for d in week.days if o.covers(d)}
+            clean = [shifts[d] for d in week.days if d in shifts and d not in away_on and d not in manual_days]
             pool = clean or list(shifts.values())
             if not pool:
                 continue
@@ -1562,6 +1566,26 @@ def mark_cover(roster: Roster) -> None:
                 if d in away_on and not cell.adjusted and slot != usual:
                     cell.adjusted = True
                     cell.cover_for = list(away_on[d])
+
+
+def mark_manual(roster: Roster, overrides) -> None:
+    """Keep a manually swapped / adjusted shift coloured for as long as the
+    adjustment exists (it is saved into the roster at once, so it would
+    otherwise look unchanged). Only adjustments that carry a note are marked."""
+    for o in overrides:
+        if not o.note or not o.slot or o.end is None:
+            continue
+        for week in roster.weeks:
+            for d in week.days:
+                if not o.covers(d):
+                    continue
+                for key, st in roster.staff_keys:
+                    if st.name != o.name:
+                        continue
+                    cell = week.cells.get((key, d))
+                    if cell is not None and cell.kind == "shift" and cell.slot == o.slot:
+                        cell.adjusted = True
+                        cell.note = o.note
 
 
 def build_protected_roster(
@@ -1720,14 +1744,16 @@ def build_protected_roster(
         if not new_corrections:
             clear_stale_adjusted(roster)
             mark_changes(roster)
-            mark_cover(roster)
+            mark_cover(roster, inputs.overrides)
+            mark_manual(roster, inputs.overrides)
             return roster
         pins = pins + new_corrections
         protected_inputs = dataclasses.replace(inputs, overrides=list(inputs.overrides) + pins)
         roster = build_roster(protected_inputs)
     clear_stale_adjusted(roster)
     mark_changes(roster)
-    mark_cover(roster)
+    mark_cover(roster, inputs.overrides)
+    mark_manual(roster, inputs.overrides)
     return roster
 
 

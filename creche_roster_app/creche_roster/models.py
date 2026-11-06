@@ -109,6 +109,7 @@ class Override:
     end: Optional[date]  # None = open ended
     slot: Optional[str] = None  # one of SLOTS (everyone except static staff)
     text: str = ""  # free text hours (static staff only), e.g. "10:00 - 2:00" or "OFF"
+    note: str = ""  # set for a manual swap / Adjust Shift: the cell is coloured and shows this
 
     def covers(self, d: date) -> bool:
         return self.start <= d and (self.end is None or d <= self.end)
@@ -157,6 +158,7 @@ class Assignment:
     overridden: bool = False
     adjusted: bool = False  # this day's slot was moved to cover for someone else's absence
     cover_for: List[str] = field(default_factory=list)  # who they are covering, when that is why it is highlighted
+    note: str = ""  # "swapped with X" / "adjusted" for a manual change that is kept coloured
 
 
 @dataclass
