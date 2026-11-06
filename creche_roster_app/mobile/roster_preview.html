@@ -2471,7 +2471,7 @@
     return out;
   }
 
-  function buildProtectedRoster(inputs, lockedRoster, touchedRanges, highlightRanges, freeNames, freeRanges) {
+  function buildProtectedRoster(inputs, lockedRoster, touchedRanges, highlightRanges, freeNames, freeRanges, softRanges) {
     function isTouched(d) {
       return touchedRanges.some(function (r) { return r[0] <= d && d <= r[1]; });
     }
@@ -2601,7 +2601,8 @@
     for (var wk = 0; wk < inputs.settings.weeks; wk++) {
       for (var off = 0; off < NDAYS; off++) {
         var d0 = addDays(inputs.settings.roster_start, wk * 7 + off);
-        if (!isTouched(d0)) continue;
+        var softOn = (softRanges || touchedRanges).some(function (r) { return r[0] <= d0 && d0 <= r[1]; });
+        if (!softOn) continue;
         inputs.staff.forEach(function (st0) {
           if (st0.role !== 'rotating' || !st0.name) return;
           if (freeNames && freeNames[st0.name] && (freeRanges || []).some(function (r) { return r[0] <= d0 && d0 <= r[1]; })) return;
@@ -2654,10 +2655,10 @@
   // the app has a lockedRoster to protect; build() stays as-is for
   // callers (e.g. a staff add/remove, which deliberately reopens
   // everything) that want the plain, unprotected computation.
-  function buildProtected(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, lockedRoster, touchedRanges, lockedDuties, priorWeeks, highlightRanges, priorSlots, freeNames, freeRanges, dutyTouchedRanges) {
+  function buildProtected(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, lockedRoster, touchedRanges, lockedDuties, priorWeeks, highlightRanges, priorSlots, freeNames, freeRanges, dutyTouchedRanges, softRanges) {
     var settings = buildSettings(rosterStartIso);
     var inputs = buildInputsFromDb(settings, staffDocs, leaveDocs, transferDocs, historySeed || {}, lastSlotSeed || {}, dutyOverrideDocs, priorSlots);
-    var roster = buildProtectedRoster(inputs, lockedRoster || {}, touchedRanges || [], highlightRanges, freeNames, freeRanges);
+    var roster = buildProtectedRoster(inputs, lockedRoster || {}, touchedRanges || [], highlightRanges, freeNames, freeRanges, softRanges);
     var dutyWeeks = buildProtectedDutyRoster(inputs, roster, lockedDuties || {}, dutyTouchedRanges || touchedRanges || [], priorWeeks || {});
     var summary = summaryJson(inputs, roster);
     summary.duties = dutiesJson(inputs, dutyWeeks);
@@ -3575,16 +3576,20 @@
     var currEvents = eventFingerprint();
     var currById = {};
     currEvents.forEach(function(e){ currById[e.id] = e; });
-    var ranges = [];
+    var ranges = [], soft = [];
     function add(e){ ranges.push([e.start, e.end || windowEnd]); }
+    // `soft`: days a NEW or changed event opened - they start from everyone's
+    // saved shift. Days a REMOVED event opened are recomputed freely instead,
+    // so taking a leave or swap back restores the natural shifts.
     currEvents.forEach(function(e){
       var p = prevById[e.id];
-      if(!p){ add(e); return; }
+      if(!p){ add(e); soft.push([e.start, e.end || windowEnd]); return; }
       if(p.start !== e.start || p.end !== e.end || p.slot !== e.slot || p.text !== e.text || p.newFloor !== e.newFloor){
-        add(p); add(e);
+        add(p); add(e); soft.push([e.start, e.end || windowEnd]);
       }
     });
     (prevEvents || []).forEach(function(e){ if(!currById[e.id]) add(e); });
+    ranges.soft = soft;
     return ranges;
   }
   var LOCKED_FULL_RANGE = [['0000-01-01', '9999-12-31']];
@@ -3700,6 +3705,7 @@
       return out;
     }
     var touched = computeTouchedRanges(watermarkDoc ? (watermarkDoc.events || []) : [], rosterStart);
+    var softRanges = touched.soft;
     var eventTouched = touched;
     // Who a staff change is about. A staff edit only ever reopens weeks that
     // haven't started (never the first SHARED_WEEKS of the window, never the
@@ -3729,7 +3735,7 @@
     var out2 = RosterEngine.buildProtected(
       staffDocs, leaveDocs, transferDocs, rosterStart, dutyOverrideDocs, historySeed, lastSlotSeed,
       lockedRosterDoc.slots || {}, touched, effectiveLockedDuties(rosterStart), priorWeeks, eventTouched, priorSlots,
-      subjects, freeRanges, dutyTouched
+      subjects, freeRanges, dutyTouched, softRanges
     );
     out2.subjects = subjects;
     // For saving the lock: every day this change may have written to.
@@ -3979,6 +3985,9 @@
       if(t.moveOff){
         if(!moveGroups[t.moveOff]){ moveGroups[t.moveOff] = {type:'moveoff', docs:[]}; items.push(moveGroups[t.moveOff]); }
         moveGroups[t.moveOff].docs.push(t);
+      } else if(t.swap){
+        if(!moveGroups[t.swap]){ moveGroups[t.swap] = {type:'swap', docs:[]}; items.push(moveGroups[t.swap]); }
+        moveGroups[t.swap].docs.push(t);
       } else {
         items.push({type:'shift', doc:t});
       }
@@ -3999,6 +4008,14 @@
           (fromDay ? esc(fmtDate(fromDay)) + ' → ' : '') + esc(fmtDate(toDay)) + '</div></div>' +
           '<span class="pill">OFF moved</span>';
         del.onclick = function(){ removeMoveOff(it.docs); };
+      } else if(it.type === 'swap'){
+        var sw = it.docs[0];
+        var swDays = Array.from(new Set(it.docs.map(function(x){ return x.start; }))).sort();
+        row.innerHTML =
+          '<div><div class="name">'+esc(sw.name)+' ⇄ '+esc(sw.swapWith)+'</div><div class="meta">'+
+          swDays.map(function(x){ return esc(fmtDate(x)); }).join(', ') + '</div></div>' +
+          '<span class="pill">Swap</span>';
+        del.onclick = function(){ removeSwap(it.docs); };
       } else if(it.type === 'shift'){
         var t = it.doc;
         var when = fmtDate(t.start) + (t.end && t.end !== t.start ? (' – ' + fmtDate(t.end)) : '');
@@ -4571,11 +4588,21 @@
         field('Staff', '<select id="f_staff">'+staffOptionsHTML()+'</select>') +
         field('Date', '<input id="f_start" type="date" value="'+todayISO()+'">') +
         '<div class="note" id="f_shiftHint" style="margin-top:-8px;"></div>' +
-        field('New time', '<div id="f_shiftValueWrap"></div>');
-      $('f_staff').onchange = function(){ refreshShiftValueField(); renderShiftHint(); };
-      $('f_start').oninput = renderShiftHint;
+        field('Swap with (optional)', '<select id="f_swap"></select>') +
+        '<div id="f_swapExtra" style="display:none;">' +
+          field('Last day of the swap (optional, to swap several days)', '<input id="f_end" type="date">') +
+          '<div class="note" id="f_swapHint" style="margin-top:-8px;"></div>' +
+        '</div>' +
+        '<div id="f_newTimeBox">' + field('New time', '<div id="f_shiftValueWrap"></div>') + '</div>';
+      var onAdjChange = function(){ refreshSwapList(); refreshShiftValueField(); renderShiftHint(); renderSwapHint(); };
+      $('f_staff').onchange = onAdjChange;
+      $('f_start').oninput = function(){ renderShiftHint(); renderSwapHint(); };
+      $('f_end').oninput = renderSwapHint;
+      $('f_swap').onchange = function(){ renderSwapHint(); };
+      refreshSwapList();
       refreshShiftValueField();
       renderShiftHint();
+      renderSwapHint();
     } else if(action === 'move-off'){
       formTitle.textContent = 'Move OFF day';
       var weekOptsOff = (data.weeks || []).map(function(w, i){ return [String(i), w.label]; });
@@ -4605,6 +4632,82 @@
   }
 
   var SLOT_OPTS = [['early','7:30 (Opening)'],['mid1','8:00'],['mid2','8:30'],['late','9:00 (Closing)']];
+
+  // ---- Swap two people's shifts on chosen day(s) ----
+  function rosterSlotOn(name, iso){
+    var roster = lastBuildOut && lastBuildOut.roster;
+    if(!roster) return null;
+    for(var i = 0; i < roster.weeks.length; i++){
+      var w = roster.weeks[i];
+      if(w.days.indexOf(iso) === -1) continue;
+      var c = w.cells.get(name + '@@' + iso);
+      return (c && c.kind === 'shift') ? c.slot : null;
+    }
+    return null;
+  }
+  function swapDays(startIso, endIso){
+    var out = [], d = startIso, guard = 0;
+    endIso = endIso || startIso;
+    while(d && d <= endIso && guard++ < 60){
+      var dow = new Date(d + 'T00:00:00').getDay();
+      if(dow >= 1 && dow <= 5) out.push(d);
+      d = RosterEngine.addDays(d, 1);
+    }
+    return out;
+  }
+  // The days in the range on which both people have a shift and the shifts differ.
+  function swapPlan(a, b, startIso, endIso){
+    return swapDays(startIso, endIso).map(function(d){
+      return {date: d, a: rosterSlotOn(a, d), b: rosterSlotOn(b, d)};
+    }).filter(function(x){ return x.a && x.b && x.a !== x.b; });
+  }
+  function refreshSwapList(){
+    var sel = $('f_swap'); if(!sel) return;
+    var me = $('f_staff') ? $('f_staff').value : '';
+    var mine = staffDocs.filter(function(x){ return x.name === me; })[0];
+    var canSwap = mine && mine.role === 'rotating';
+    var opts = ['<option value="">— nobody: just change this person —</option>'];
+    if(canSwap){
+      staffDocs.filter(function(x){ return x.role === 'rotating' && x.name && x.name !== me; })
+        .sort(function(p, q){ return (p.order||0) - (q.order||0); })
+        .forEach(function(x){ opts.push('<option value="'+esc(x.name)+'">'+esc(x.name)+'</option>'); });
+    }
+    sel.innerHTML = opts.join('');
+    sel.disabled = !canSwap;
+    $('f_swapExtra').style.display = 'none';
+    $('f_newTimeBox').style.display = '';
+  }
+  function renderSwapHint(){
+    var sel = $('f_swap'); if(!sel) return;
+    var other = sel.value, me = $('f_staff').value;
+    $('f_swapExtra').style.display = other ? '' : 'none';
+    $('f_newTimeBox').style.display = other ? 'none' : '';
+    var hint = $('f_swapHint'); if(!hint) return;
+    if(!other){ hint.textContent = ''; return; }
+    var start = $('f_start').value, end = ($('f_end').value || start);
+    if(end < start){ hint.textContent = 'The last day is before the first day.'; return; }
+    var plan = swapPlan(me, other, start, end);
+    if(!plan.length){ hint.textContent = 'No day in that range where both ' + me + ' and ' + other + ' work different shifts.'; return; }
+    hint.innerHTML = plan.map(function(x){
+      return esc(fmtDate(x.date)) + ': ' + esc(me) + ' ' + esc(SLOT_TIME_LABEL[x.a] || x.a) + ' ⇄ ' + esc(other) + ' ' + esc(SLOT_TIME_LABEL[x.b] || x.b);
+    }).join('<br>');
+  }
+  async function removeSwap(docs){
+    if(!db || !docs || !docs.length) return;
+    var ok = await askConfirm('Remove the shift swap between ' + docs[0].name + ' and ' + docs[0].swapWith + '? Both go back to their own shifts. The roster updates immediately.');
+    if(!ok) return;
+    var beforeRoster = lastBuildOut ? lastBuildOut.roster : null;
+    try{
+      for(var i = 0; i < docs.length; i++){
+        await db.collection('transfers').doc(docs[i]._id).delete();
+        transferDocs = transferDocs.filter(function(x){ return x._id !== docs[i]._id; });
+      }
+      renderAdjustList();
+      recompute();
+      await logChange('Remove the shift swap between ' + docs[0].name + ' and ' + docs[0].swapWith + '.', docs[0].name, beforeRoster);
+      toast('Removed. Roster updated.');
+    } catch(e){ toast('Could not remove it — try again.'); }
+  }
 
   function refreshShiftValueField(){
     var wrap = $('f_shiftValueWrap');
@@ -4807,9 +4910,53 @@
         await logChange(summary3, staff3, beforeRoster3, {name: staff3, ops: leaveId ? [{col: 'leave', id: leaveId, op: 'delete'}] : []});
         toast(kindWord + ' recorded for ' + staff3 + '. Roster updated.');
       } else if(currentAction === 'adjust-shift'){
-        var staff4 = $('f_staff').value, date4 = $('f_start').value, value4 = ($('f_shiftvalue').value || '').trim();
+        var staff4 = $('f_staff').value, date4 = $('f_start').value;
+        var swapWith4 = $('f_swap') ? $('f_swap').value : '';
         if(!staff4){ formErr.textContent = 'Pick a staff member.'; formSave.disabled=false; return; }
         if(!date4){ formErr.textContent = 'Pick a date.'; formSave.disabled=false; return; }
+        if(swapWith4){
+          var end4 = $('f_end').value || date4;
+          if(end4 < date4){ formErr.textContent = 'The last day is before the first day.'; formSave.disabled=false; return; }
+          var plan4 = swapPlan(staff4, swapWith4, date4, end4);
+          if(!plan4.length){ formErr.textContent = 'No day in that range where both ' + staff4 + ' and ' + swapWith4 + ' work different shifts.'; formSave.disabled=false; return; }
+          var group4 = 'swap-' + Date.now().toString(36);
+          var swapDocs = [];
+          plan4.forEach(function(x){
+            swapDocs.push({name: staff4, start: x.date, end: x.date, slot: x.b, createdAt: todayISO(), swap: group4, swapWith: swapWith4});
+            swapDocs.push({name: swapWith4, start: x.date, end: x.date, slot: x.a, createdAt: todayISO(), swap: group4, swapWith: staff4});
+          });
+          var okSw = await confirmChange('Swapping ' + staff4 + ' and ' + swapWith4, staff4, function(){
+            swapDocs.forEach(function(d, i){ transferDocs.push(Object.assign({_id: '__swap' + i + '__'}, d)); });
+          });
+          if(!okSw){ formSave.disabled = false; return; }
+          var beforeRosterSw = lastBuildOut ? lastBuildOut.roster : null;
+          var addedSw = [];
+          for(var qs = 0; qs < swapDocs.length; qs++){
+            var rs = await db.collection('transfers').add(swapDocs[qs]);
+            var idS = rs && rs.id;
+            addedSw.push(idS);
+            transferDocs = transferDocs.filter(function(t){ return t._id !== idS; }).concat([Object.assign({_id: idS}, swapDocs[qs])]);
+          }
+          if(!recompute()){
+            for(var rb = 0; rb < addedSw.length; rb++){
+              if(addedSw[rb]) await db.collection('transfers').doc(addedSw[rb]).delete();
+              transferDocs = transferDocs.filter(function(t){ return t._id !== addedSw[rb]; });
+            }
+            recompute();
+            formErr.textContent = 'Could not swap those shifts: ' + lastBuildErrorMessage;
+            formSave.disabled = false;
+            return;
+          }
+          var daysTxt = plan4.map(function(x){ return fmtDate(x.date); }).join(', ');
+          await logChange('Swap shifts: ' + staff4 + ' and ' + swapWith4 + ' on ' + daysTxt + '.', staff4, beforeRosterSw,
+            {name: staff4, ops: addedSw.filter(Boolean).map(function(i){ return {col: 'transfers', id: i, op: 'delete'}; })});
+          renderAdjustList();
+          toast('Shifts swapped: ' + staff4 + ' and ' + swapWith4 + '.');
+          dialog.close();
+          formSave.disabled = false;
+          return;
+        }
+        var value4 = ($('f_shiftvalue').value || '').trim();
         var st4 = staffDocs.filter(function(s){ return s.name === staff4; })[0];
         var isStatic4 = st4 && st4.role === 'static';
         if(isStatic4 && !value4){ formErr.textContent = 'Type the hours (e.g. 10:00 - 2:00) or OFF.'; formSave.disabled=false; return; }

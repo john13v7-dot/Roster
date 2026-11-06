@@ -1981,7 +1981,7 @@
     return out;
   }
 
-  function buildProtectedRoster(inputs, lockedRoster, touchedRanges, highlightRanges, freeNames, freeRanges) {
+  function buildProtectedRoster(inputs, lockedRoster, touchedRanges, highlightRanges, freeNames, freeRanges, softRanges) {
     function isTouched(d) {
       return touchedRanges.some(function (r) { return r[0] <= d && d <= r[1]; });
     }
@@ -2111,7 +2111,8 @@
     for (var wk = 0; wk < inputs.settings.weeks; wk++) {
       for (var off = 0; off < NDAYS; off++) {
         var d0 = addDays(inputs.settings.roster_start, wk * 7 + off);
-        if (!isTouched(d0)) continue;
+        var softOn = (softRanges || touchedRanges).some(function (r) { return r[0] <= d0 && d0 <= r[1]; });
+        if (!softOn) continue;
         inputs.staff.forEach(function (st0) {
           if (st0.role !== 'rotating' || !st0.name) return;
           if (freeNames && freeNames[st0.name] && (freeRanges || []).some(function (r) { return r[0] <= d0 && d0 <= r[1]; })) return;
@@ -2164,10 +2165,10 @@
   // the app has a lockedRoster to protect; build() stays as-is for
   // callers (e.g. a staff add/remove, which deliberately reopens
   // everything) that want the plain, unprotected computation.
-  function buildProtected(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, lockedRoster, touchedRanges, lockedDuties, priorWeeks, highlightRanges, priorSlots, freeNames, freeRanges, dutyTouchedRanges) {
+  function buildProtected(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, lockedRoster, touchedRanges, lockedDuties, priorWeeks, highlightRanges, priorSlots, freeNames, freeRanges, dutyTouchedRanges, softRanges) {
     var settings = buildSettings(rosterStartIso);
     var inputs = buildInputsFromDb(settings, staffDocs, leaveDocs, transferDocs, historySeed || {}, lastSlotSeed || {}, dutyOverrideDocs, priorSlots);
-    var roster = buildProtectedRoster(inputs, lockedRoster || {}, touchedRanges || [], highlightRanges, freeNames, freeRanges);
+    var roster = buildProtectedRoster(inputs, lockedRoster || {}, touchedRanges || [], highlightRanges, freeNames, freeRanges, softRanges);
     var dutyWeeks = buildProtectedDutyRoster(inputs, roster, lockedDuties || {}, dutyTouchedRanges || touchedRanges || [], priorWeeks || {});
     var summary = summaryJson(inputs, roster);
     summary.duties = dutiesJson(inputs, dutyWeeks);

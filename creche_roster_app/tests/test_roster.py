@@ -1025,6 +1025,18 @@ class ProtectedRoster(unittest.TestCase):
             self.assertLessEqual(len(moved), 1, (di, moved))
         self.assertEqual(protected.breaches, [])
 
+    def test_days_opened_by_a_removed_event_are_recomputed_freely(self):
+        # soft_ranges=[] means no NEW event opened the days: they are left to
+        # the natural recompute, which is how taking a leave back restores
+        # the natural shifts.
+        baseline = build_roster(inputs())
+        locked = extract_locked_slots(baseline)
+        leave_start, leave_end = START + timedelta(days=14), START + timedelta(days=18)
+        leave = [Leave("Irene", leave_start, leave_end, "Holiday")]
+        natural = build_roster(inputs(leave=leave))
+        protected = build_protected_roster(inputs(leave=leave), locked, [(leave_start, leave_end)], soft_ranges=[])
+        self.assertEqual(self._week_slots(protected, 2), self._week_slots(natural, 2))
+
     def test_no_op_when_nothing_has_drifted(self):
         baseline = build_roster(inputs())
         locked = extract_locked_slots(baseline)

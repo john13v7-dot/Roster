@@ -1571,6 +1571,7 @@ def build_protected_roster(
     highlight_ranges: Optional[List[Tuple[date, date]]] = None,
     free_names: Optional[set] = None,
     free_ranges: Optional[List[Tuple[date, date]]] = None,
+    soft_ranges: Optional[List[Tuple[date, date]]] = None,
 ) -> Roster:
     """Build the roster, then pin every rotating/paired person's day back
     to `locked_roster` (their last known-good slot: {name: {iso_date:
@@ -1591,6 +1592,11 @@ def build_protected_roster(
     opening shift the day a colleague's new leave falls on), not a
     half-protected state where the person on leave can move but nobody
     else can adjust around them.
+
+    `soft_ranges` (default: all of `touched_ranges`) are the days a NEW event
+    opened: they start from everyone's saved shift and only cover repair moves
+    people. A day opened by a REMOVED event is recomputed freely instead, so
+    taking a leave or swap back restores the natural shifts.
 
     `free_names` + `free_ranges` open a day for specific PEOPLE only (the
     person just added, or who just changed room): inside `free_ranges` they
@@ -1694,7 +1700,7 @@ def build_protected_roster(
     for week_i in range(inputs.settings.weeks):
         for off in range(NDAYS):
             d0 = inputs.settings.roster_start + timedelta(days=week_i * 7 + off)
-            if not is_touched(d0):
+            if not any(a <= d0 <= b for a, b in (touched_ranges if soft_ranges is None else soft_ranges)):
                 continue
             for st0 in inputs.staff:
                 if st0.role != "rotating" or not st0.name:
