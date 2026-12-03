@@ -1382,7 +1382,7 @@
     return false;
   }
 
-  function repairFloor(d, floor, slotOf, overridden, byName, s, costFn, checks, wi, need, roomOf, adjusted, newRules, coverCount) {
+  function repairFloor(d, floor, slotOf, overridden, byName, s, costFn, checks, wi, need, roomOf, adjusted, newRules, coverCount, recent) {
     need = need || needs(floor, s);
     var floorNames = Object.keys(slotOf).filter(function (n) { return byName[n].floor === floor; });
     ['early', 'late'].forEach(function (target) {
@@ -1408,8 +1408,15 @@
           var pref = target === 'early' ? 'mid1' : 'mid2';
           var otherMid = target === 'early' ? 'mid2' : 'mid1';
           var ord = toEpochDay(d) + 719163;
+          // Whoever already covered earlier this week keeps it, so one
+          // person's cover days follow each other instead of being staggered
+          // across the week (a new person is only picked when nobody from
+          // before is free).
+          var last = (recent && recent[floor + '|' + target]) || {};
           pool = sortByKey(pool, function (n) {
             return [
+              Object.prototype.hasOwnProperty.call(last, n) ? 0 : 1,
+              -(last[n] || 0),
               slotOf[n] === pref ? 0 : slotOf[n] === otherMid ? 1 : 2,
               (coverCount && coverCount[n]) || 0,
               pmod(floorNames.indexOf(n) - ord, Math.max(1, floorNames.length)),
@@ -1429,6 +1436,7 @@
         var old = slotOf[n];
         slotOf[n] = target;
         if (adjusted) adjusted.add(n);
+        if (newRules && recent) { (recent[floor + '|' + target] = recent[floor + '|' + target] || {})[n] = toEpochDay(d) + 719163; }
         if (newRules && coverCount) {
           coverCount[n] = (coverCount[n] || 0) + 1;
           if (old !== (target === 'early' ? 'mid1' : 'mid2')) {
@@ -1727,6 +1735,7 @@
       var monday = addDays(s.roster_start, wi * 7);
       var days = [];
       for (var i = 0; i < NDAYS; i++) days.push(addDays(monday, i));
+      var recentCover = {}; // who covered earlier this week, per floor and cover slot
       var fullyClosed = days.every(function (d) { return s.closure_days && s.closure_days[d]; });
       var present = {};
       for (var n5 in byName) present[n5] = days.filter(function (d) { return !leaveKind(n5, d) && !preRot(n5, d); });
@@ -1961,7 +1970,7 @@
               // that's a manual override she types in herself.
             }
           }
-          repairFloor(d, floor, slotOf, overridden, byName, s, costFn, checks, wi, need, roomOf, adjusted, newRules, coverCount);
+          repairFloor(d, floor, slotOf, overridden, byName, s, costFn, checks, wi, need, roomOf, adjusted, newRules, coverCount, recentCover);
           if (fallbackCovering) capLateForFallback(d, floor, slotOf, overridden, byName, s, need, costFn, checks, wi, fb, roomOf, adjusted);
           checkFloor(d, floor, slotOf, byName, s, checks, wi, need);
           if (newRules && !awayToday) {

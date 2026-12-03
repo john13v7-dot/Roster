@@ -1107,6 +1107,7 @@ def build_roster(inputs: Inputs) -> Roster:
         monday = s.roster_start + timedelta(weeks=wi)
         days = [monday + timedelta(days=i) for i in range(NDAYS)]
         fully_closed = all(d in s.closure_days for d in days)
+        recent_cover: Dict[Tuple[str, str], Dict[str, int]] = {}  # who covered earlier this week, per floor and cover slot
         present = {n: [d for d in days if not leave_kind(n, d) and not pre_rot(n, d)] for n in by_name}
         new_rules = bool(new_start and monday >= new_start)
         # A room move applies from its date; weeks before it keep the old room.
@@ -1393,7 +1394,7 @@ def build_roster(inputs: Inputs) -> Roster:
                         # show as later that day, that's a manual override she
                         # types in herself, same as any other change.
                 _repair_floor(d, floor, slot_of, overridden, by_name, s, cost_fn, checks, wi, need=need, room_of=room_of, adjusted=adjusted,
-                              new_rules=new_rules, cover_count=cover_count)
+                              new_rules=new_rules, cover_count=cover_count, recent=recent_cover)
                 if fallback_covering:
                     _cap_late_for_fallback(d, floor, slot_of, overridden, by_name, s, need, cost_fn, checks, wi, fb, room_of=room_of, adjusted=adjusted)
                 _check_floor(d, floor, slot_of, by_name, s, checks, wi, need=need)
@@ -1782,7 +1783,7 @@ def _would_clash(n, target_slot, slot_of, room_of) -> bool:
 
 
 def _repair_floor(d, floor, slot_of, overridden, by_name, s, cost_fn, checks, wi, need=None, room_of=None, adjusted=None,
-                  new_rules=False, cover_count=None) -> None:
+                  new_rules=False, cover_count=None, recent=None) -> None:
     need = _needs(floor, s) if need is None else need
     floor_names = [n for n in slot_of if by_name[n].floor == floor]
     for target in ("early", "late"):
@@ -1814,8 +1815,15 @@ def _repair_floor(d, floor, slot_of, overridden, by_name, s, cost_fn, checks, wi
                 # slot is a last resort, and says so.
                 pref = "mid1" if target == "early" else "mid2"
                 other_mid = "mid2" if target == "early" else "mid1"
+                # Whoever already covered earlier this week keeps it, so one
+                # person's cover days follow each other instead of being
+                # staggered across the week (a new person is only picked when
+                # nobody from before is free).
+                last = recent.get((floor, target), {}) if recent is not None else {}
                 donors.sort(
                     key=lambda n: (
+                        0 if n in last else 1,
+                        -last.get(n, 0),
                         0 if slot_of[n] == pref else 1 if slot_of[n] == other_mid else 2,
                         cover_count[n] if cover_count is not None else 0,
                         (floor_names.index(n) - d.toordinal()) % max(1, len(floor_names)),
@@ -1835,6 +1843,8 @@ def _repair_floor(d, floor, slot_of, overridden, by_name, s, cost_fn, checks, wi
             slot_of[n] = target
             if adjusted is not None:
                 adjusted.add(n)
+            if new_rules and recent is not None:
+                recent.setdefault((floor, target), {})[n] = d.toordinal()
             if new_rules and cover_count is not None:
                 cover_count[n] += 1
                 if old != ("mid1" if target == "early" else "mid2"):

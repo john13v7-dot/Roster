@@ -106,7 +106,8 @@ class StrictCover(unittest.TestCase):
         self.assertEqual(week_slot(base, 0, moved[0]), "mid1")
         self.assertEqual([c for c in r.checks if c.rule == "Cover (last resort)"], [])
 
-    def test_a_whole_week_gap_rotates_the_cover_between_people(self):
+    def test_a_whole_week_gap_is_covered_by_one_person_all_week(self):
+        # Cover days must follow each other: one person, not a different one each day.
         base = build_roster(inputs(weeks=1))
         opener = next(n for n in ROT if week_slot(base, 0, n) == "early")
         r = build_roster(inputs(weeks=1, leave=[Leave(opener, NEW, NEW + timedelta(days=4), "Sick")]))
@@ -116,7 +117,7 @@ class StrictCover(unittest.TestCase):
             for n in ROT
             if r.weeks[0].cells[(n, d)].slot == "early" and week_slot(base, 0, n) == "mid1"
         }
-        self.assertGreaterEqual(len(covers), 2, covers)
+        self.assertEqual(len(covers), 1, covers)
 
 
 if __name__ == "__main__":
@@ -529,3 +530,44 @@ class CreCheClosure(unittest.TestCase):
             for k, st in r.staff_keys:
                 for d in w.days:
                     self.assertEqual(w.cells[(k, d)].cover_for, [], (st.name, d))
+
+
+class CoverDaysFollowEachOther(unittest.TestCase):
+    """When someone covers an absence, their changed days are consecutive:
+    never Mon, Tue and Thu (the staggered pattern staff complained about).
+    Judged on the first week, against the same week with nobody away."""
+
+    START = date(2026, 11, 9)
+
+    def gaps(self, leave):
+        base = build_roster(inputs(self.START, 1))
+        r = build_roster(inputs(self.START, 1, leave=leave))
+        bw, w = base.weeks[0], r.weeks[0]
+        bad = []
+        for k, st in r.staff_keys:
+            if st.role != "rotating" or not st.name:
+                continue
+            diff = [i for i, d in enumerate(w.days)
+                    if w.cells[(k, d)].kind == "shift" and w.cells[(k, d)].slot != bw.cells[(k, d)].slot]
+            if diff and diff[-1] - diff[0] + 1 != len(diff) and all(
+                w.cells[(k, w.days[j])].kind == "shift" for j in range(diff[0], diff[-1] + 1)
+            ):
+                bad.append((st.name, diff))
+        return bad
+
+    def test_one_absence_mid_week(self):
+        self.assertEqual(self.gaps([Leave("David", self.START + timedelta(days=2), self.START + timedelta(days=4), "Holiday")]), [])
+
+    def test_two_overlapping_absences(self):
+        leave = [Leave("Irene", self.START, self.START + timedelta(days=3), "Holiday"),
+                 Leave("Arantza", self.START, self.START + timedelta(days=2), "Holiday")]
+        self.assertEqual(self.gaps(leave), [])
+
+    def test_assorted_absences(self):
+        import itertools
+        names = ["Hanny", "Manuel", "Irene", "Arantza", "Daniel", "David", "Usha", "Sandrine"]
+        for i, (n1, n2) in enumerate(itertools.combinations(names, 2)):
+            a0, a1 = i % 3, (i + 1) % 4
+            leave = [Leave(n1, self.START + timedelta(days=a0), self.START + timedelta(days=min(4, a0 + (i % 3))), "Holiday"),
+                     Leave(n2, self.START + timedelta(days=a1), self.START + timedelta(days=min(4, a1 + (i + 1) % 4)), "Holiday")]
+            self.assertEqual(self.gaps(leave), [], leave)
