@@ -1107,7 +1107,7 @@ def build_roster(inputs: Inputs) -> Roster:
         monday = s.roster_start + timedelta(weeks=wi)
         days = [monday + timedelta(days=i) for i in range(NDAYS)]
         fully_closed = all(d in s.closure_days for d in days)
-        recent_cover: Dict[Tuple[str, str], Dict[str, int]] = {}  # who covered earlier this week, per floor and cover slot
+        recent_cover: Dict[Tuple[str, str], Dict[str, list]] = {}  # per floor and cover slot: name -> [first day, last day, days in a row]
         present = {n: [d for d in days if not leave_kind(n, d) and not pre_rot(n, d)] for n in by_name}
         new_rules = bool(new_start and monday >= new_start)
         # A room move applies from its date; weeks before it keep the old room.
@@ -1394,7 +1394,7 @@ def build_roster(inputs: Inputs) -> Roster:
                         # show as later that day, that's a manual override she
                         # types in herself, same as any other change.
                 _repair_floor(d, floor, slot_of, overridden, by_name, s, cost_fn, checks, wi, need=need, room_of=room_of, adjusted=adjusted,
-                              new_rules=new_rules, cover_count=cover_count, recent=recent_cover)
+                              new_rules=new_rules, cover_count=cover_count, recent=recent_cover, lookahead=inputs.lookahead)
                 if fallback_covering:
                     _cap_late_for_fallback(d, floor, slot_of, overridden, by_name, s, need, cost_fn, checks, wi, fb, room_of=room_of, adjusted=adjusted)
                 _check_floor(d, floor, slot_of, by_name, s, checks, wi, need=need)
@@ -1409,9 +1409,28 @@ def build_roster(inputs: Inputs) -> Roster:
 
             _check_rooms(d, slot_of, room_of, s.shifts, checks, wi)
 
+            def away_today(slot_wanted):
+                # rotating colleagues away today whose own slot is the one being covered
+                # (all of them if none can be matched)
+                away = [
+                    o for o, so in by_name.items()
+                    if so.role == "rotating" and (o, d) in cells and cells[(o, d)].kind == "leave"
+                    and cells[(o, d)].text not in ("Bank Holiday", "OFF", "Maternity Leave")
+                    and not cells[(o, d)].text.startswith("Closed")
+                ]
+                # (an absent person's own slot: this week's plan, else the saved plan)
+                same = [o for o in away if (base.get(o) or inputs.lookahead.get(o, {}).get(d.isoformat())) == slot_wanted]
+                return same or away
+
             for name, slot in slot_of.items():
+                if name in adjusted:
+                    note_cover = away_today(slot)
+                else:
+                    note_cover = list(inputs.cover_notes.get(name, {}).get(d.isoformat(), [])) \
+                        if inputs.lookahead.get(name, {}).get(d.isoformat()) == slot else []
                 cells[(name, d)] = Assignment(
                     "shift", slot, s.shifts[slot].label,
+                    saved_cover=note_cover,
                     overridden=name in overridden,
                     # Highlighted whenever this cell isn't what the normal
                     # rotation would have given them: a same-day repair
@@ -1531,6 +1550,11 @@ def mark_cover(roster: Roster, overrides=()) -> None:
     so a long-running leave does not colour everyone for months. This is
     in addition to "differs from the saved version" above: a cover shift
     that was saved along with the leave is still cover."""
+    for week in roster.weeks:
+        for cell in week.cells.values():
+            if cell.kind == "shift" and cell.saved_cover:
+                cell.adjusted = True
+                cell.cover_for = list(cell.saved_cover)
     for wi, week in enumerate(roster.weeks):
         prev = roster.weeks[wi - 1] if wi > 0 else None
 
@@ -1560,6 +1584,10 @@ def mark_cover(roster: Roster, overrides=()) -> None:
             # soon as someone covers on more days than they are normal.
             shifts = {d: week.cells[(key, d)].slot for d in week.days
                       if (key, d) in week.cells and week.cells[(key, d)].kind == "shift"}
+            # Cover the roster itself recorded is exact; the guess below is only
+            # for people with no recorded cover this week.
+            if any(week.cells[(key, d)].saved_cover for d in shifts):
+                continue
             # A day the manager changed by hand (a swap, an adjusted shift) says
             # nothing about the person's normal shift.
             manual_days = {d for o in overrides if o.note and o.name == st.name and o.end is not None
@@ -1574,6 +1602,23 @@ def mark_cover(roster: Roster, overrides=()) -> None:
                 if d in away_on and not cell.adjusted and slot != usual:
                     cell.adjusted = True
                     cell.cover_for = list(away_on[d])
+
+
+def extract_cover_notes(roster: Roster, days: Optional[set] = None) -> Dict[str, Dict[str, List[str]]]:
+    """{name: {iso_date: [names covered]}} for every cover shift (the shape stored
+    beside the locked slots), so the colour and "covers X" survive reloads."""
+    out: Dict[str, Dict[str, List[str]]] = {}
+    for week in roster.weeks:
+        for d in week.days:
+            if days is not None and d not in days:
+                continue
+            for _, st in roster.staff_keys:
+                if not st.name or st.role not in ("rotating", "paired"):
+                    continue
+                cell = week.cells.get((st.name, d))
+                if cell is not None and cell.kind == "shift" and cell.saved_cover:
+                    out.setdefault(st.name, {})[d.isoformat()] = list(cell.saved_cover)
+    return out
 
 
 def mark_manual(roster: Roster, overrides) -> None:
@@ -1604,6 +1649,7 @@ def build_protected_roster(
     free_names: Optional[set] = None,
     free_ranges: Optional[List[Tuple[date, date]]] = None,
     soft_ranges: Optional[List[Tuple[date, date]]] = None,
+    locked_covers: Optional[Dict[str, Dict[str, List[str]]]] = None,
 ) -> Roster:
     """Build the roster, then pin every rotating/paired person's day back
     to `locked_roster` (their last known-good slot: {name: {iso_date:
@@ -1742,7 +1788,7 @@ def build_protected_roster(
                 sl0 = locked_roster.get(st0.name, {}).get(d0.isoformat())
                 if sl0:
                     soft.setdefault(st0.name, {})[d0.isoformat()] = sl0
-    inputs = dataclasses.replace(inputs, soft_slots=soft)
+    inputs = dataclasses.replace(inputs, soft_slots=soft, lookahead=locked_roster, cover_notes=locked_covers or {})
 
     _MAX_ROUNDS = 10
     pins: List[Override] = []
@@ -1768,6 +1814,11 @@ def build_protected_roster(
 # --------------------------------------------------------------------------
 # Daily repair and checks
 # --------------------------------------------------------------------------
+# Longest run of days one person covers for the same absence (a 5-day absence is
+# then split between two people, each on consecutive days).
+COVER_BLOCK_MAX = 3
+
+
 def _needs(floor: str, s) -> Dict[str, int]:
     return {"early": s.min_open[floor], "late": s.min_close[floor]}
 
@@ -1783,7 +1834,7 @@ def _would_clash(n, target_slot, slot_of, room_of) -> bool:
 
 
 def _repair_floor(d, floor, slot_of, overridden, by_name, s, cost_fn, checks, wi, need=None, room_of=None, adjusted=None,
-                  new_rules=False, cover_count=None, recent=None) -> None:
+                  new_rules=False, cover_count=None, recent=None, lookahead=None) -> None:
     need = _needs(floor, s) if need is None else need
     floor_names = [n for n in slot_of if by_name[n].floor == floor]
     for target in ("early", "late"):
@@ -1815,15 +1866,25 @@ def _repair_floor(d, floor, slot_of, overridden, by_name, s, cost_fn, checks, wi
                 # slot is a last resort, and says so.
                 pref = "mid1" if target == "early" else "mid2"
                 other_mid = "mid2" if target == "early" else "mid1"
-                # Whoever already covered earlier this week keeps it, so one
-                # person's cover days follow each other instead of being
-                # staggered across the week (a new person is only picked when
-                # nobody from before is free).
+                # Cover days must not be scattered. Whoever covered yesterday
+                # keeps it (up to COVER_BLOCK_MAX days in a row), then it passes
+                # to someone who has not covered this week; a person who has
+                # already had their block is only used again when nobody else
+                # is free. Someone who opens/closes next week is not picked
+                # for a new block.
                 last = recent.get((floor, target), {}) if recent is not None else {}
+                next_monday = (d + timedelta(days=7 - d.weekday())).isoformat()
+
+                def block_group(n):
+                    rec = last.get(n)
+                    if rec is None:
+                        return 1
+                    return 0 if (rec[1] == d.toordinal() - 1 and rec[2] < COVER_BLOCK_MAX) else 2
+
                 donors.sort(
                     key=lambda n: (
-                        0 if n in last else 1,
-                        -last.get(n, 0),
+                        block_group(n),
+                        1 if (lookahead or {}).get(n, {}).get(next_monday) == target else 0,
                         0 if slot_of[n] == pref else 1 if slot_of[n] == other_mid else 2,
                         cover_count[n] if cover_count is not None else 0,
                         (floor_names.index(n) - d.toordinal()) % max(1, len(floor_names)),
@@ -1844,7 +1905,12 @@ def _repair_floor(d, floor, slot_of, overridden, by_name, s, cost_fn, checks, wi
             if adjusted is not None:
                 adjusted.add(n)
             if new_rules and recent is not None:
-                recent.setdefault((floor, target), {})[n] = d.toordinal()
+                rec_map = recent.setdefault((floor, target), {})
+                rec = rec_map.get(n)
+                if rec is not None and rec[1] == d.toordinal() - 1:
+                    rec[1], rec[2] = d.toordinal(), rec[2] + 1
+                elif rec is None or rec[1] != d.toordinal():
+                    rec_map[n] = [d.toordinal(), d.toordinal(), 1]
             if new_rules and cover_count is not None:
                 cover_count[n] += 1
                 if old != ("mid1" if target == "early" else "mid2"):

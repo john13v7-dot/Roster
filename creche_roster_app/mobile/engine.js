@@ -853,6 +853,9 @@
   }
 
   // ---------------------------------------------------------------- daily repair/checks
+  // Longest run of days one person covers for the same absence (a 5-day absence is
+  // then split between two people, each on consecutive days).
+  var COVER_BLOCK_MAX = 3;
   function needs(floor, s) { return { early: s.min_open[floor], late: s.min_close[floor] }; }
 
   function wouldClash(n, targetSlot, slotOf, roomOf) {
@@ -864,7 +867,7 @@
     return false;
   }
 
-  function repairFloor(d, floor, slotOf, overridden, byName, s, costFn, checks, wi, need, roomOf, adjusted, newRules, coverCount, recent) {
+  function repairFloor(d, floor, slotOf, overridden, byName, s, costFn, checks, wi, need, roomOf, adjusted, newRules, coverCount, recent, lookahead) {
     need = need || needs(floor, s);
     var floorNames = Object.keys(slotOf).filter(function (n) { return byName[n].floor === floor; });
     ['early', 'late'].forEach(function (target) {
@@ -890,15 +893,19 @@
           var pref = target === 'early' ? 'mid1' : 'mid2';
           var otherMid = target === 'early' ? 'mid2' : 'mid1';
           var ord = toEpochDay(d) + 719163;
-          // Whoever already covered earlier this week keeps it, so one
-          // person's cover days follow each other instead of being staggered
-          // across the week (a new person is only picked when nobody from
-          // before is free).
+          // Cover days must not be scattered. Whoever covered yesterday keeps it
+          // (up to COVER_BLOCK_MAX days in a row), then it passes to someone who
+          // has not covered this week; a person who has already had their block
+          // is only used again when nobody else is free. Someone who opens/closes
+          // next week is not picked for a new block.
           var last = (recent && recent[floor + '|' + target]) || {};
+          var nextMonday = addDays(d, 7 - ((new Date(d + 'T00:00:00').getDay() + 6) % 7));
           pool = sortByKey(pool, function (n) {
+            var rec = last[n];
+            var grp = !rec ? 1 : (rec[1] === ord - 1 && rec[2] < COVER_BLOCK_MAX ? 0 : 2);
             return [
-              Object.prototype.hasOwnProperty.call(last, n) ? 0 : 1,
-              -(last[n] || 0),
+              grp,
+              ((lookahead && lookahead[n] && lookahead[n][nextMonday]) === target) ? 1 : 0,
               slotOf[n] === pref ? 0 : slotOf[n] === otherMid ? 1 : 2,
               (coverCount && coverCount[n]) || 0,
               pmod(floorNames.indexOf(n) - ord, Math.max(1, floorNames.length)),
@@ -918,7 +925,12 @@
         var old = slotOf[n];
         slotOf[n] = target;
         if (adjusted) adjusted.add(n);
-        if (newRules && recent) { (recent[floor + '|' + target] = recent[floor + '|' + target] || {})[n] = toEpochDay(d) + 719163; }
+        if (newRules && recent) {
+          var rmap = (recent[floor + '|' + target] = recent[floor + '|' + target] || {});
+          var dOrd = toEpochDay(d) + 719163, rrec = rmap[n];
+          if (rrec && rrec[1] === dOrd - 1) { rrec[1] = dOrd; rrec[2] += 1; }
+          else if (!rrec || rrec[1] !== dOrd) rmap[n] = [dOrd, dOrd, 1];
+        }
         if (newRules && coverCount) {
           coverCount[n] = (coverCount[n] || 0) + 1;
           if (old !== (target === 'early' ? 'mid1' : 'mid2')) {
@@ -1452,7 +1464,7 @@
               // that's a manual override she types in herself.
             }
           }
-          repairFloor(d, floor, slotOf, overridden, byName, s, costFn, checks, wi, need, roomOf, adjusted, newRules, coverCount, recentCover);
+          repairFloor(d, floor, slotOf, overridden, byName, s, costFn, checks, wi, need, roomOf, adjusted, newRules, coverCount, recentCover, inputs.lookahead);
           if (fallbackCovering) capLateForFallback(d, floor, slotOf, overridden, byName, s, need, costFn, checks, wi, fb, roomOf, adjusted);
           checkFloor(d, floor, slotOf, byName, s, checks, wi, need);
           if (newRules && !awayToday) {
@@ -1471,10 +1483,25 @@
 
         checkRooms(d, slotOf, roomOf, s.shifts, checks, wi);
 
+        // rotating colleagues away today whose own slot is the one being covered
+        // (all of them if none can be matched)
+        var awayToday = function (slotWanted) {
+          var away = [];
+          for (var oo in byName) {
+            var so = byName[oo], oc = cells.get(cellKey(oo, d));
+            if (so.role === 'rotating' && oc && oc.kind === 'leave' && oc.text !== 'Bank Holiday' && oc.text !== 'OFF' &&
+                oc.text !== 'Maternity Leave' && (oc.text || '').indexOf('Closed') !== 0) away.push(oo);
+          }
+          var same = away.filter(function (o) { return (base[o] || ((inputs.lookahead && inputs.lookahead[o]) || {})[d]) === slotWanted; });
+          return same.length ? same : away;
+        };
         for (var name in slotOf) {
           var slot = slotOf[name];
           var wasAdjusted = adjusted.has(name) || coveringBecauseOfLeave.has(name) || boundedOverridden.has(name);
-          cells.set(cellKey(name, d), { kind: 'shift', slot: slot, text: shiftLabel(s.shifts[slot]), overridden: overridden.has(name), adjusted: wasAdjusted });
+          var noteCover = [];
+          if (adjusted.has(name)) noteCover = awayToday(slot);
+          else if (inputs.lookahead && inputs.lookahead[name] && inputs.lookahead[name][d] === slot && inputs.cover_notes && inputs.cover_notes[name] && inputs.cover_notes[name][d]) noteCover = inputs.cover_notes[name][d].slice();
+          cells.set(cellKey(name, d), { kind: 'shift', slot: slot, text: shiftLabel(s.shifts[slot]), overridden: overridden.has(name), adjusted: wasAdjusted, saved_cover: noteCover });
         }
       });
 
@@ -2012,7 +2039,27 @@
     return out;
   }
 
-  function buildProtectedRoster(inputs, lockedRoster, touchedRanges, highlightRanges, freeNames, freeRanges, softRanges) {
+  function extractCoverNotes(roster, days) {
+    var daySet = days ? new Set(days) : null;
+    var out = {};
+    roster.weeks.forEach(function (week) {
+      week.days.forEach(function (d) {
+        if (daySet && !daySet.has(d)) return;
+        roster.staff_keys.forEach(function (ks) {
+          var st = ks[1];
+          if ((st.role !== 'rotating' && st.role !== 'paired') || !st.name) return;
+          var cell = week.cells.get(cellKey(st.name, d));
+          if (cell && cell.kind === 'shift' && cell.saved_cover && cell.saved_cover.length) {
+            if (!out[st.name]) out[st.name] = {};
+            out[st.name][d] = cell.saved_cover.slice();
+          }
+        });
+      });
+    });
+    return out;
+  }
+
+  function buildProtectedRoster(inputs, lockedRoster, touchedRanges, highlightRanges, freeNames, freeRanges, softRanges, lockedCovers) {
     function isTouched(d) {
       return touchedRanges.some(function (r) { return r[0] <= d && d <= r[1]; });
     }
@@ -2090,6 +2137,11 @@
     // or the week before (a leave that has just begun), so a long-running
     // leave does not colour everyone for months.
     function markCover(roster) {
+      roster.weeks.forEach(function (week) {
+        week.cells.forEach(function (cell) {
+          if (cell.kind === 'shift' && cell.saved_cover && cell.saved_cover.length) { cell.adjusted = true; cell.cover_for = cell.saved_cover.slice(); }
+        });
+      });
       roster.weeks.forEach(function (week, wi) {
         var prev = wi > 0 ? roster.weeks[wi - 1] : null;
         function working(w, key) {
@@ -2114,6 +2166,7 @@
           // A person's normal shift is the one they have on the days nobody is
           // away. Judging it by "most days of the week" goes wrong as soon as
           // someone covers on more days than they are normal.
+          if (week.days.some(function (dd) { var c0 = week.cells.get(cellKey(ks[0], dd)); return c0 && c0.kind === 'shift' && c0.saved_cover && c0.saved_cover.length; })) return;
           var all = [], clean = [];
           // A day the manager changed by hand (a swap, an adjusted shift) says
           // nothing about the person's normal shift.
@@ -2157,7 +2210,7 @@
         });
       }
     }
-    inputs = Object.assign({}, inputs, { soft_slots: soft });
+    inputs = Object.assign({}, inputs, { soft_slots: soft, lookahead: lockedRoster, cover_notes: lockedCovers || {} });
 
     // Keep a manually swapped / adjusted shift coloured for as long as the
     // adjustment exists (it is saved into the roster at once, so it would
@@ -2222,11 +2275,11 @@
   // the app has a lockedRoster to protect; build() stays as-is for
   // callers (e.g. a staff add/remove, which deliberately reopens
   // everything) that want the plain, unprotected computation.
-  function buildProtected(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, lockedRoster, touchedRanges, lockedDuties, priorWeeks, highlightRanges, priorSlots, freeNames, freeRanges, dutyTouchedRanges, softRanges, closureDays) {
+  function buildProtected(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, lockedRoster, touchedRanges, lockedDuties, priorWeeks, highlightRanges, priorSlots, freeNames, freeRanges, dutyTouchedRanges, softRanges, closureDays, lockedCovers) {
     var settings = buildSettings(rosterStartIso);
     settings.closure_days = Object.assign({}, settings.closure_days, closureDays || {});
     var inputs = buildInputsFromDb(settings, staffDocs, leaveDocs, transferDocs, historySeed || {}, lastSlotSeed || {}, dutyOverrideDocs, priorSlots);
-    var roster = buildProtectedRoster(inputs, lockedRoster || {}, touchedRanges || [], highlightRanges, freeNames, freeRanges, softRanges);
+    var roster = buildProtectedRoster(inputs, lockedRoster || {}, touchedRanges || [], highlightRanges, freeNames, freeRanges, softRanges, lockedCovers);
     var dutyWeeks = buildProtectedDutyRoster(inputs, roster, lockedDuties || {}, dutyTouchedRanges || touchedRanges || [], priorWeeks || {});
     var summary = summaryJson(inputs, roster);
     summary.duties = dutiesJson(inputs, dutyWeeks);
@@ -2274,6 +2327,7 @@
     buildRoster: buildRoster,
     buildProtectedRoster: buildProtectedRoster,
     extractLockedSlots: extractLockedSlots,
+    extractCoverNotes: extractCoverNotes,
     buildDutyRoster: buildDutyRoster,
     REPEAT_GAP_WEEKS: REPEAT_GAP_WEEKS,
     extractLockedDuties: extractLockedDuties,

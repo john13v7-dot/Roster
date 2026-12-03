@@ -106,18 +106,21 @@ class StrictCover(unittest.TestCase):
         self.assertEqual(week_slot(base, 0, moved[0]), "mid1")
         self.assertEqual([c for c in r.checks if c.rule == "Cover (last resort)"], [])
 
-    def test_a_whole_week_gap_is_covered_by_one_person_all_week(self):
-        # Cover days must follow each other: one person, not a different one each day.
+    def test_a_whole_week_gap_is_covered_in_consecutive_blocks(self):
+        # Five days of cover are split into blocks of at most three consecutive
+        # days; nobody covers Mon, Wed and Fri.
         base = build_roster(inputs(weeks=1))
         opener = next(n for n in ROT if week_slot(base, 0, n) == "early")
         r = build_roster(inputs(weeks=1, leave=[Leave(opener, NEW, NEW + timedelta(days=4), "Sick")]))
-        covers = {
-            n
-            for d in r.weeks[0].days
-            for n in ROT
-            if r.weeks[0].cells[(n, d)].slot == "early" and week_slot(base, 0, n) == "mid1"
-        }
-        self.assertEqual(len(covers), 1, covers)
+        days_of = {}
+        for i, d in enumerate(r.weeks[0].days):
+            for n in ROT:
+                if r.weeks[0].cells[(n, d)].slot == "early" and week_slot(base, 0, n) == "mid1":
+                    days_of.setdefault(n, []).append(i)
+        self.assertLessEqual(len(days_of), 3, days_of)
+        for n, ds in days_of.items():
+            self.assertEqual(ds, list(range(ds[0], ds[-1] + 1)), (n, ds))
+            self.assertLessEqual(len(ds), 3, (n, ds))
 
 
 if __name__ == "__main__":
@@ -571,3 +574,51 @@ class CoverDaysFollowEachOther(unittest.TestCase):
             leave = [Leave(n1, self.START + timedelta(days=a0), self.START + timedelta(days=min(4, a0 + (i % 3))), "Holiday"),
                      Leave(n2, self.START + timedelta(days=a1), self.START + timedelta(days=min(4, a1 + (i + 1) % 4)), "Holiday")]
             self.assertEqual(self.gaps(leave), [], leave)
+
+
+class CoverNotesAndLookahead(unittest.TestCase):
+    def _setup(self, weeks=2):
+        from creche_roster.engine import build_protected_roster, extract_locked_slots
+        base_in = inputs(date(2026, 11, 9), weeks)
+        base = build_roster(base_in)
+        locked = extract_locked_slots(base)
+        opener = next(n for n in ROT if week_slot(base, 0, n) == "early")
+        leave = [Leave(opener, date(2026, 11, 9), date(2026, 11, 13), "Sick")]
+        return build_protected_roster, base_in, locked, leave
+
+    def test_cover_notes_survive_a_rebuild(self):
+        from creche_roster.engine import extract_cover_notes
+        bpr, base_in, locked, leave = self._setup()
+        rng = [(date(2026, 11, 9), date(2026, 11, 13))]
+        r1 = bpr(inputs(date(2026, 11, 9), 2, leave=leave), locked, rng)
+        notes = extract_cover_notes(r1)
+        self.assertTrue(notes, "the cover shifts are recorded")
+        # a later rebuild that no longer re-plans those days still shows who was covered
+        locked2 = {n: dict(v) for n, v in locked.items()}
+        for n, days in r1.weeks[0].cells.items():
+            pass
+        from creche_roster.engine import extract_locked_slots
+        locked2 = extract_locked_slots(r1)
+        r2 = bpr(inputs(date(2026, 11, 9), 2, leave=leave), locked2, [], locked_covers=notes)
+        for name, days in notes.items():
+            for iso, who in days.items():
+                d = date.fromisoformat(iso)
+                cell = r2.weeks[0].cells[(name, d)]
+                self.assertEqual(cell.cover_for, who, (name, iso))
+                self.assertTrue(cell.adjusted)
+
+    def test_someone_who_opens_next_week_is_not_picked_to_start_the_cover(self):
+        bpr, base_in, locked, leave = self._setup()
+        rng = [(date(2026, 11, 9), date(2026, 11, 13))]
+        r1 = bpr(inputs(date(2026, 11, 9), 2, leave=leave), locked, rng)
+
+        def monday_coverer(r):
+            d = r.weeks[0].days[0]
+            return next(st.name for k, st in r.staff_keys
+                        if st.role == "rotating" and st.name and r.weeks[0].cells[(k, d)].cover_for)
+
+        first = monday_coverer(r1)
+        locked2 = {n: dict(v) for n, v in locked.items()}
+        locked2[first][date(2026, 11, 16).isoformat()] = "early"   # they open next week
+        r2 = bpr(inputs(date(2026, 11, 9), 2, leave=leave), locked2, rng)
+        self.assertNotEqual(monday_coverer(r2), first)

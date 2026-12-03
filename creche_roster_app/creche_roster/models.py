@@ -148,6 +148,13 @@ class Inputs:
     # that a new leave opens keeps everyone else where they were and moves
     # only as many people as the cover rules truly need.
     soft_slots: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    # {name: {iso_date: slot}}: the saved plan for the whole window, used only to
+    # look ahead - e.g. not to pick someone for cover this week if they open
+    # next week.
+    lookahead: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    # {name: {iso_date: [names]}}: who a saved cover shift was covering, so the
+    # colour and the "covers X" note survive reloads.
+    cover_notes: Dict[str, Dict[str, List[str]]] = field(default_factory=dict)
 
 
 @dataclass
@@ -159,6 +166,7 @@ class Assignment:
     adjusted: bool = False  # this day's slot was moved to cover for someone else's absence
     cover_for: List[str] = field(default_factory=list)  # who they are covering, when that is why it is highlighted
     note: str = ""  # "swapped with X" / "adjusted" for a manual change that is kept coloured
+    saved_cover: List[str] = field(default_factory=list)  # who this cover shift is covering (saved with the roster)
 
 
 @dataclass
