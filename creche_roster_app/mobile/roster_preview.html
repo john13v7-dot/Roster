@@ -433,8 +433,11 @@
 
   <div class="card panel">
     <h2>Change log</h2>
-    <p class="note" style="margin-top:0;">Every request, and exactly who else's shift changed because of it — logged automatically the instant it happens, so it's here without having to ask.</p>
-    <div class="rowlist" id="changeLogList"><div class="empty">Loading…</div></div>
+    <button type="button" class="histtoggle" data-target="changeLogBox" aria-expanded="false" style="width:100%;text-align:left;"><span class="hl-act">Show</span> <b>Change log</b> <span class="hl-count" id="changeLogCount"></span> <span class="hl-arrow">▸</span></button>
+    <div id="changeLogBox" style="display:none;margin-top:8px;">
+      <p class="note" style="margin-top:0;">Every request, and exactly who else's shift changed because of it — logged automatically the instant it happens, so it's here without having to ask.</p>
+      <div class="rowlist" id="changeLogList"><div class="empty">Loading…</div></div>
+    </div>
   </div>
 
   <div class="card panel">
@@ -4616,6 +4619,7 @@
     var cur = entries.filter(function(e){ return (e.createdAt || '').slice(0, 7) >= thisMonth; });
     var past = entries.filter(function(e){ return (e.createdAt || '').slice(0, 7) < thisMonth; });
     renderPastLog(past);
+    var clc = $('changeLogCount'); if(clc) clc.textContent = '(' + cur.length + ')';
     if(!cur.length){ el.innerHTML = '<div class="empty">' + (entries.length ? 'Nothing logged this month. Earlier changes are under History.' : 'No changes logged yet.') + '</div>'; return; }
     el.innerHTML = '';
     cur.forEach(function(e){
