@@ -367,16 +367,23 @@
   </div>
 
   <div class="card panel">
+    <h2>Old manual adjustments</h2>
+    <p class="note" style="margin-top:0;">Manual shift and duty picks dated before the current roster window. They no longer affect the roster; they are kept here in case you need them.</p>
+    <button type="button" class="histtoggle" data-target="pastAdjust" aria-expanded="false" style="width:100%;text-align:left;"><span class="hl-act">Show</span> <b>old manual adjustments</b> <span class="hl-count" id="pastAdjustCount"></span> <span class="hl-arrow">▸</span></button>
+    <div id="pastAdjust" style="display:none;margin-top:10px;"></div>
+  </div>
+
+  <div class="card panel">
     <h2>Leave &amp; transfers (past)</h2>
     <p class="note" style="margin-top:0;">Leave and transfers that ended before the current roster window. Open it only when you need to look something up.</p>
-    <button type="button" class="histtoggle" data-target="pastEvents" aria-expanded="false" style="width:100%;text-align:left;">Show <span id="pastEventsCount"></span> ▸</button>
+    <button type="button" class="histtoggle" data-target="pastEvents" aria-expanded="false" style="width:100%;text-align:left;"><span class="hl-act">Show</span> <b>past leave &amp; transfers</b> <span class="hl-count" id="pastEventsCount"></span> <span class="hl-arrow">▸</span></button>
     <div id="pastEvents" style="display:none;margin-top:10px;"></div>
   </div>
 
   <div class="card panel">
     <h2>Change log (past months)</h2>
     <p class="note" style="margin-top:0;">Changes logged before this month. The current month stays on the Staff &amp; Requests page.</p>
-    <button type="button" class="histtoggle" data-target="pastLog" aria-expanded="false" style="width:100%;text-align:left;">Show <span id="pastLogCount"></span> ▸</button>
+    <button type="button" class="histtoggle" data-target="pastLog" aria-expanded="false" style="width:100%;text-align:left;"><span class="hl-act">Show</span> <b>past change log</b> <span class="hl-count" id="pastLogCount"></span> <span class="hl-arrow">▸</span></button>
     <div id="pastLog" style="display:none;margin-top:10px;"></div>
   </div>
 
@@ -412,8 +419,8 @@
       <button class="actionbtn" data-action="adjust-duty" disabled>Adjust Duty</button>
     </div>
 
-    <div class="grouptitle">Current staff</div>
-    <div class="rowlist" id="staffList"><div class="empty">Loading…</div></div>
+    <button type="button" class="histtoggle" data-target="staffBox" aria-expanded="false" style="width:100%;text-align:left;"><span class="hl-act">Show</span> <b>Staff list</b> <span class="hl-count" id="staffCount"></span> <span class="hl-arrow">▸</span></button>
+    <div id="staffBox" style="display:none;margin-top:8px;"><div class="rowlist" id="staffList"><div class="empty">Loading…</div></div></div>
 
     <div class="grouptitle">Leave &amp; transfers</div>
     <div class="rowlist" id="eventList"><div class="empty">Loading…</div></div>
@@ -432,6 +439,8 @@
 
   <div class="card panel">
     <h2>Rules this build enforces</h2>
+    <button type="button" class="histtoggle" data-target="rulesBox" aria-expanded="false" style="width:100%;text-align:left;"><span class="hl-act">Show</span> <b>Rules</b> <span class="hl-count" id="rulesCount"></span> <span class="hl-arrow">▸</span></button>
+    <div id="rulesBox" style="display:none;margin-top:8px;">
     <ul class="rule-list">
       <li>Mon–Fri layout, matching your paper roster exactly.</li>
       <li>Four shifts: 07:30–16:30, 08:00–17:00, 08:30–17:30, 09:00–18:00. Each rotating person steps to the next shift week over week; fairness wins when that clashes with the simple rotation.</li>
@@ -450,6 +459,7 @@
       <li><strong>Eirini's room</strong> — not placed yet, so she isn't part of the same-room rule until she is.</li>
     </ul>
     <p class="note">The Roster, Duties and Fairness screens rebuild instantly in your browser using the same rules as the real Python scheduling engine, so they're always current. Print builds the Excel/PDF the same way, right here, the moment you click it — always matches what's on screen, and you choose which week(s) to include.</p>
+    </div>
   </div>
 </div>
 
@@ -3970,6 +3980,7 @@
     var el = $('staffList');
     var real = staffDocs.filter(function(s){ return s.role !== 'blank' && s.name; });
     real.sort(function(a,b){ return (a.order||0)-(b.order||0); });
+    var sc = $('staffCount'); if(sc) sc.textContent = '(' + real.length + ')';
     if(!real.length){ el.innerHTML = '<div class="empty">No staff yet.</div>'; return; }
     el.innerHTML = '';
     real.forEach(function(s){
@@ -3995,10 +4006,36 @@
       var open = box.style.display === 'none';
       box.style.display = open ? '' : 'none';
       btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-      btn.firstChild.textContent = open ? 'Hide ' : 'Show ';
-      btn.lastChild.textContent = open ? ' ▾' : ' ▸';
+      btn.querySelector('.hl-act').textContent = open ? 'Hide' : 'Show';
+      btn.querySelector('.hl-arrow').textContent = open ? '▾' : '▸';
     };
   });
+  // One explicit, confirmed clean-up of old records. `refs` = [{col, id}].
+  async function deleteOldBatch(what, refs, afterLog){
+    if(!db || !refs.length) return;
+    var ok = await askConfirm('Delete ' + refs.length + ' ' + what + ' for good? They are old and no longer affect the roster, but this cannot be undone.', {title: 'Delete old records?', okLabel: 'Delete ' + refs.length});
+    if(!ok) return;
+    var before = lastBuildOut ? lastBuildOut.roster : null;
+    try{
+      for(var i = 0; i < refs.length; i++){ await db.collection(refs[i].col).doc(refs[i].id).delete(); }
+      var gone = {}; refs.forEach(function(r){ (gone[r.col] = gone[r.col] || {})[r.id] = true; });
+      if(gone.leave) leaveDocs = leaveDocs.filter(function(x){ return !gone.leave[x._id]; });
+      if(gone.transfers) transferDocs = transferDocs.filter(function(x){ return !gone.transfers[x._id]; });
+      if(gone.dutyOverrides) dutyOverrideDocs = dutyOverrideDocs.filter(function(x){ return !gone.dutyOverrides[x._id]; });
+      if(gone.changelog){ changeLogDocs = changeLogDocs.filter(function(x){ return !gone.changelog[x._id]; }); renderChangeLog(changeLogDocs); }
+      renderEventList(); renderAdjustList(); recompute();
+      if(afterLog) await logChange('Cleared ' + refs.length + ' old ' + what + '.', null, before);
+      toast('Deleted ' + refs.length + ' old ' + what + '.');
+    } catch(e){ toast('Could not delete them — try again.'); }
+  }
+  function addDeleteButton(host, label, what, refs, afterLog){
+    if(!refs.length) return;
+    var b = document.createElement('button');
+    b.type = 'button'; b.textContent = 'Delete these ' + refs.length + ' ' + label + '…';
+    b.style.cssText = 'margin-top:14px;width:100%;background:var(--bad-ink);color:#fff;border:0;border-radius:10px;padding:10px;font-weight:700;';
+    b.onclick = function(){ deleteOldBatch(what, refs, afterLog); };
+    host.appendChild(b);
+  }
   function monthGroupsHTML(items, keyOf, rowHtml){
     var by = {}, order = [];
     items.forEach(function(it){
@@ -4024,6 +4061,7 @@
       return '<div class="item"><div><div class="name">' + esc(d.name) + '</div><div class="meta">' + meta + '</div></div>' +
         '<span class="pill ' + (it.type === 'leave' ? 'leave' : 'transfer') + '">' + esc(it.type === 'leave' ? d.kind : 'transfer') + '</span></div>';
     });
+    addDeleteButton(host, 'past leave & transfers', 'past leave and transfer records', items.map(function(it){ return {col: it.type === 'leave' ? 'leave' : 'transfers', id: it.doc._id}; }), true);
   }
   function renderEventList(){
     var el = $('eventList');
@@ -4062,6 +4100,26 @@
 
   var SLOT_TIME_LABEL = {early:'7:30 (Opening)', mid1:'8:00', mid2:'8:30', late:'9:00 (Closing)'};
 
+  function renderPastAdjust(old, dateOf){
+    var host = $('pastAdjust'); if(!host) return;
+    $('pastAdjustCount').textContent = '(' + old.length + ')';
+    if(!old.length){ host.innerHTML = '<div class="empty">No old manual adjustments.</div>'; return; }
+    host.innerHTML = monthGroupsHTML(old, dateOf, function(it){
+      var name, meta, pill;
+      if(it.type === 'duty'){ name = it.doc.name; meta = 'week of ' + fmtDate(it.doc.week); pill = it.doc.duty; }
+      else if(it.type === 'shift'){ var t = it.doc; name = t.name; meta = fmtDate(t.start) + (t.end && t.end !== t.start ? ' – ' + fmtDate(t.end) : ''); pill = t.slot ? (SLOT_TIME_LABEL[t.slot] || t.slot) : t.text; }
+      else if(it.type === 'swap'){ name = it.docs[0].name + ' ⇄ ' + it.docs[0].swapWith; meta = it.docs.map(function(x){ return fmtDate(x.start); }).filter(function(v, i, a){ return a.indexOf(v) === i; }).join(', '); pill = 'Swap'; }
+      else { var mo = it.docs[0]; name = mo.name; meta = 'OFF day: ' + (mo.moveOffFrom ? fmtDate(mo.moveOffFrom) + ' → ' : '') + fmtDate(mo.moveOffTo || mo.start); pill = 'OFF moved'; }
+      return '<div class="item"><div><div class="name">' + esc(name) + '</div><div class="meta">' + esc(meta) + '</div></div><span class="pill">' + esc(pill) + '</span></div>';
+    });
+    var refs = [];
+    old.forEach(function(it){
+      if(it.type === 'duty') refs.push({col: 'dutyOverrides', id: it.doc._id});
+      else if(it.type === 'shift') refs.push({col: 'transfers', id: it.doc._id});
+      else it.docs.forEach(function(x){ refs.push({col: 'transfers', id: x._id}); });
+    });
+    addDeleteButton(host, 'old manual adjustments', 'old manual adjustment records', refs, true);
+  }
   function renderAdjustList(){
     var el = $('adjustList');
     el.innerHTML = '';
@@ -4079,6 +4137,17 @@
       }
     });
     dutyOverrideDocs.forEach(function(d){ items.push({type:'duty', doc:d}); });
+    // Adjustments dated before the current roster window no longer matter:
+    // they live under History (and can be deleted there).
+    var ws = rosterStartAnchor || RosterEngine.mondayOfWeek(todayISO());
+    function itemDate(it){ return it.type === 'duty' ? it.doc.week : it.type === 'shift' ? it.doc.start : it.docs[0].start; }
+    function itemOld(it){
+      if(it.type === 'duty') return !!it.doc.week && it.doc.week < ws;
+      if(it.type === 'shift') return !!it.doc.end && it.doc.end < ws;
+      return it.docs.every(function(x){ return !!x.end && x.end < ws; });
+    }
+    renderPastAdjust(items.filter(itemOld), itemDate);
+    items = items.filter(function(it){ return !itemOld(it); });
     if(!items.length){ el.innerHTML = '<div class="empty">No manual shift or duty picks.</div>'; return; }
     items.forEach(function(it){
       var row = document.createElement('div');
@@ -4538,6 +4607,7 @@
         (e.notes || []).map(function(n){ return '<div class="lognote">' + esc(n.text || '') + (n.at ? ' — ' + esc(fmtDate(n.at)) : '') + '</div>'; }).join('') +
         '</div>';
     });
+    addDeleteButton(host, 'past change-log entries', 'past change-log entries', past.map(function(e){ return {col: 'changelog', id: e._id}; }), false);
   }
   function renderChangeLog(entries){
     var el = $('changeLogList');
