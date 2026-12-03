@@ -367,6 +367,20 @@
   </div>
 
   <div class="card panel">
+    <h2>Leave &amp; transfers (past)</h2>
+    <p class="note" style="margin-top:0;">Leave and transfers that ended before the current roster window. Open it only when you need to look something up.</p>
+    <button type="button" class="histtoggle" data-target="pastEvents" aria-expanded="false" style="width:100%;text-align:left;">Show <span id="pastEventsCount"></span> ▸</button>
+    <div id="pastEvents" style="display:none;margin-top:10px;"></div>
+  </div>
+
+  <div class="card panel">
+    <h2>Change log (past months)</h2>
+    <p class="note" style="margin-top:0;">Changes logged before this month. The current month stays on the Staff &amp; Requests page.</p>
+    <button type="button" class="histtoggle" data-target="pastLog" aria-expanded="false" style="width:100%;text-align:left;">Show <span id="pastLogCount"></span> ▸</button>
+    <div id="pastLog" style="display:none;margin-top:10px;"></div>
+  </div>
+
+  <div class="card panel">
     <h2>Previous months</h2>
     <p class="note" style="margin-top:0;">Every week once it's been archived, grouped by month - a record of what was actually worked, not a plan.</p>
     <div id="historyMonths"></div>
@@ -3968,6 +3982,49 @@
     });
   }
 
+  // Leave and transfers that ended before the current roster window are
+  // "past": they live under History instead of cluttering this page.
+  function isPastEvent(doc){
+    var start = rosterStartAnchor || RosterEngine.mondayOfWeek(todayISO());
+    return !!doc.end && doc.end < start;
+  }
+  // Click-to-open buttons on the History page.
+  document.querySelectorAll('.histtoggle').forEach(function(btn){
+    btn.onclick = function(){
+      var box = $(btn.getAttribute('data-target'));
+      var open = box.style.display === 'none';
+      box.style.display = open ? '' : 'none';
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      btn.firstChild.textContent = open ? 'Hide ' : 'Show ';
+      btn.lastChild.textContent = open ? ' ▾' : ' ▸';
+    };
+  });
+  function monthGroupsHTML(items, keyOf, rowHtml){
+    var by = {}, order = [];
+    items.forEach(function(it){
+      var k = (keyOf(it) || '').slice(0, 7) || 'unknown';
+      if(!by[k]){ by[k] = []; order.push(k); }
+      by[k].push(it);
+    });
+    order.sort().reverse();
+    return order.map(function(k){
+      return '<div class="grouptitle" style="margin-top:12px;">' + esc(k === 'unknown' ? 'Undated' : monthLabel(k + '-01')) + '</div>' +
+        by[k].map(rowHtml).join('');
+    }).join('');
+  }
+  function renderPastEvents(items){
+    var host = $('pastEvents'); if(!host) return;
+    $('pastEventsCount').textContent = '(' + items.length + ')';
+    if(!items.length){ host.innerHTML = '<div class="empty">No past leave or transfers.</div>'; return; }
+    host.innerHTML = monthGroupsHTML(items, function(it){ return it.doc.start; }, function(it){
+      var d = it.doc;
+      var meta = it.type === 'leave'
+        ? esc(fmtDate(d.start)) + ' – ' + (d.end ? esc(fmtDate(d.end)) : 'until back')
+        : 'from ' + esc(fmtDate(d.start)) + (d.end ? ' to ' + esc(fmtDate(d.end)) : '');
+      return '<div class="item"><div><div class="name">' + esc(d.name) + '</div><div class="meta">' + meta + '</div></div>' +
+        '<span class="pill ' + (it.type === 'leave' ? 'leave' : 'transfer') + '">' + esc(it.type === 'leave' ? d.kind : 'transfer') + '</span></div>';
+    });
+  }
   function renderEventList(){
     var el = $('eventList');
     el.innerHTML = '';
@@ -3976,6 +4033,8 @@
     // Shift adjustments piggyback on this same collection (slot/text set)
     // but show under "Manual adjustments" instead - see renderAdjustList.
     transferDocs.filter(function(t){ return !(t.slot || t.text); }).forEach(function(t){ items.push({type:'transfer', doc:t}); });
+    renderPastEvents(items.filter(function(it){ return isPastEvent(it.doc); }));
+    items = items.filter(function(it){ return !isPastEvent(it.doc); });
     if(!items.length){ el.innerHTML = '<div class="empty">Nothing on leave, no transfers.</div>'; return; }
     items.forEach(function(it){
       var row = document.createElement('div');
@@ -4392,6 +4451,7 @@
       // "Start next week" sticks for every viewer, not just this tab.
       var rw = snap.docs.find(function(d){ return d.id === 'rosterWindow'; });
       if(rw && rw.data().start) rosterStartAnchor = rw.data().start;
+      renderEventList();
       var lr = snap.docs.find(function(d){ return d.id === 'lockedRoster'; });
       lockedRosterDoc = lr ? lr.data() : null;
       var ld = snap.docs.find(function(d){ return d.id === 'lockedDuties'; });
@@ -4404,7 +4464,7 @@
       historyLoaded = true;
       recompute();
     }, function(){ historyLoaded = true; recompute(); });
-    db.collection('changelog').orderBy('createdAt', 'desc').limit(20).onSnapshot(function(snap){
+    db.collection('changelog').orderBy('createdAt', 'desc').limit(500).onSnapshot(function(snap){
       changeLogDocs = snap.docs.map(function(d){ return Object.assign({}, d.data() || {}, { _id: d.id }); });
       renderChangeLog(changeLogDocs);
     }, function(){ $('changeLogList').innerHTML = '<div class="empty">Could not load the change log.</div>'; });
@@ -4467,11 +4527,28 @@
       toast('Could not undo: ' + (e && e.message ? e.message : 'try again.'));
     } finally { undoMode = false; noticeBase = null; }
   }
+  function renderPastLog(past){
+    var host = $('pastLog'); if(!host) return;
+    $('pastLogCount').textContent = '(' + past.length + ')';
+    if(!past.length){ host.innerHTML = '<div class="empty">No change-log entries from earlier months.</div>'; return; }
+    host.innerHTML = monthGroupsHTML(past, function(e){ return e.createdAt; }, function(e){
+      return '<div class="logentry"><div class="logrequest">' + esc(e.request || '(request)') + '</div>' +
+        '<div class="logwhen">' + esc(fmtWhen(e.createdAt)) + (e.breaches ? ' · ' + e.breaches + ' breach' + (e.breaches > 1 ? 'es' : '') : '') + '</div>' +
+        (e.impact ? '<div class="logimpact ' + (/^no one|^nobody/i.test(e.impact) ? 'none' : 'some') + '">' + esc(e.impact) + '</div>' : '') +
+        (e.notes || []).map(function(n){ return '<div class="lognote">' + esc(n.text || '') + (n.at ? ' — ' + esc(fmtDate(n.at)) : '') + '</div>'; }).join('') +
+        '</div>';
+    });
+  }
   function renderChangeLog(entries){
     var el = $('changeLogList');
-    if(!entries.length){ el.innerHTML = '<div class="empty">No changes logged yet.</div>'; return; }
+    // This month's entries stay here; earlier months live under History.
+    var thisMonth = todayISO().slice(0, 7);
+    var cur = entries.filter(function(e){ return (e.createdAt || '').slice(0, 7) >= thisMonth; });
+    var past = entries.filter(function(e){ return (e.createdAt || '').slice(0, 7) < thisMonth; });
+    renderPastLog(past);
+    if(!cur.length){ el.innerHTML = '<div class="empty">' + (entries.length ? 'Nothing logged this month. Earlier changes are under History.' : 'No changes logged yet.') + '</div>'; return; }
     el.innerHTML = '';
-    entries.forEach(function(e){
+    cur.forEach(function(e){
       var row = document.createElement('div');
       row.className = 'logentry';
 
