@@ -412,6 +412,7 @@
       <button class="actionbtn" data-action="add-staff" disabled>+ Add Staff</button>
       <button class="actionbtn" data-action="transfer" disabled>Transfer</button>
       <button class="actionbtn" data-action="add-holiday" disabled>+ Add Holiday</button>
+      <button class="actionbtn" data-action="close-creche" disabled>Close creche</button>
       <button class="actionbtn" data-action="add-sick" disabled>+ Add Sick</button>
       <button class="actionbtn" data-action="add-maternity" disabled>+ Add Maternity Leave</button>
       <button class="actionbtn" data-action="adjust-shift" disabled>Adjust Shift</button>
@@ -1718,10 +1719,15 @@
     }
     function costFn(name, slot) { return cost(hist, lastSlot, name, slot); }
 
+    // A week the creche is closed on every day does not use up anyone's turn:
+    // the rotation, the fairness memory and the tie-break order carry on from
+    // the last open week when it reopens. rotWi counts open weeks.
+    var rotWi = 0;
     for (var wi = 0; wi < s.weeks; wi++) {
       var monday = addDays(s.roster_start, wi * 7);
       var days = [];
       for (var i = 0; i < NDAYS; i++) days.push(addDays(monday, i));
+      var fullyClosed = days.every(function (d) { return s.closure_days && s.closure_days[d]; });
       var present = {};
       for (var n5 in byName) present[n5] = days.filter(function (d) { return !leaveKind(n5, d) && !preRot(n5, d); });
       var newRules = !!(newStart && monday >= newStart);
@@ -1822,12 +1828,12 @@
             var extTaken = copyTaken(takenByRoom);
             if (idealBase === undefined) {
               if (newRules) {
-                Object.assign(base, assignWeeklyBaseV2(members, pre, s.min_open[floor], minClose, win, windowWeeks, lastSlot, wi, roomOf, takenByRoom, groupOf));
+                Object.assign(base, assignWeeklyBaseV2(members, pre, s.min_open[floor], minClose, win, windowWeeks, lastSlot, rotWi, roomOf, takenByRoom, groupOf));
               } else {
-                Object.assign(base, assignWeeklyBase(members, pre, s.min_open[floor], minClose, hist, lastSlot, wi, roomOf, takenByRoom, s.weeks));
+                Object.assign(base, assignWeeklyBase(members, pre, s.min_open[floor], minClose, hist, lastSlot, rotWi, roomOf, takenByRoom, s.weeks));
               }
             } else {
-              Object.assign(base, patchWeeklyBase(members, idealBase, pre, s.min_open[floor], minClose, hist, lastSlot, wi, roomOf, takenByRoom, s.weeks, !newRules));
+              Object.assign(base, patchWeeklyBase(members, idealBase, pre, s.min_open[floor], minClose, hist, lastSlot, rotWi, roomOf, takenByRoom, s.weeks, !newRules));
             }
             if (newRules && (idealBase === undefined || idealBase === null)) {
               var mine = {};
@@ -1993,39 +1999,43 @@
           day: mdays[0], week: wi,
         });
       });
-      for (var nwk in win) {
-        var rr = roomOf[nwk], held = {};
-        if (rr) {
-          for (var oo in byName) {
-            if (Object.prototype.hasOwnProperty.call(base, oo) && byName[oo].role !== 'rotating' && roomOf[oo] === rr) held[base[oo]] = true;
+      if (!fullyClosed) {
+        for (var nwk in win) {
+          var rr = roomOf[nwk], held = {};
+          if (rr) {
+            for (var oo in byName) {
+              if (Object.prototype.hasOwnProperty.call(base, oo) && byName[oo].role !== 'rotating' && roomOf[oo] === rr) held[base[oo]] = true;
+            }
+          }
+          win[nwk].push([Object.prototype.hasOwnProperty.call(base, nwk) ? base[nwk] : null, !!held.early, !!held.late]);
+        }
+
+        for (var n8 in byName) {
+          var slots = days.map(function (d) { return cells.get(cellKey(n8, d)); })
+            .filter(function (c) { return c && c.kind === 'shift'; })
+            .map(function (c) { return c.slot; });
+          slots.forEach(function (sl) { period[n8][sl] = (period[n8][sl] || 0) + 1; });
+          if (slots.length) lastSlot[n8] = mostCommonSlot(slots);
+          // hist (which decides *future* weeks' base-slot ordering) is
+          // credited for the week's whole base slot, not just the days
+          // actually worked - so a mid-week leave changes only that
+          // person's own cells (and, when cover genuinely needs it, someone
+          // else's matching day via the daily repair pass) instead of
+          // quietly shifting everyone else's rotation in later weeks just
+          // because the absent person's own count came out lower than a
+          // full week would have given them. period (the Fairness screen)
+          // stays truthful to days actually worked.
+          if (Object.prototype.hasOwnProperty.call(base, n8)) {
+            var creditSlot = base[n8];
+            hist[n8][creditSlot] = (hist[n8][creditSlot] || 0) + NDAYS;
+            lastSlot[n8] = creditSlot;
+          } else {
+            slots.forEach(function (sl) { hist[n8][sl] = (hist[n8][sl] || 0) + 1; });
           }
         }
-        win[nwk].push([Object.prototype.hasOwnProperty.call(base, nwk) ? base[nwk] : null, !!held.early, !!held.late]);
+        rotWi++;
       }
 
-      for (var n8 in byName) {
-        var slots = days.map(function (d) { return cells.get(cellKey(n8, d)); })
-          .filter(function (c) { return c && c.kind === 'shift'; })
-          .map(function (c) { return c.slot; });
-        slots.forEach(function (sl) { period[n8][sl] = (period[n8][sl] || 0) + 1; });
-        if (slots.length) lastSlot[n8] = mostCommonSlot(slots);
-        // hist (which decides *future* weeks' base-slot ordering) is
-        // credited for the week's whole base slot, not just the days
-        // actually worked - so a mid-week leave changes only that
-        // person's own cells (and, when cover genuinely needs it, someone
-        // else's matching day via the daily repair pass) instead of
-        // quietly shifting everyone else's rotation in later weeks just
-        // because the absent person's own count came out lower than a
-        // full week would have given them. period (the Fairness screen)
-        // stays truthful to days actually worked.
-        if (Object.prototype.hasOwnProperty.call(base, n8)) {
-          var creditSlot = base[n8];
-          hist[n8][creditSlot] = (hist[n8][creditSlot] || 0) + NDAYS;
-          lastSlot[n8] = creditSlot;
-        } else {
-          slots.forEach(function (sl) { hist[n8][sl] = (hist[n8][sl] || 0) + 1; });
-        }
-      }
     }
 
     balanceProtectedSlots(weeks, byName, roomOf, period, hist, lastSlot, inputs.last_slot, nOldWeeks);
@@ -2220,10 +2230,21 @@
     }
 
     var weeksOut = [];
+    // `eff` counts the weeks the creche was open: a week closed on every day
+    // does not use up anyone's turn, so the no-repeat gaps and the tie-break
+    // order carry on from the last open week when it reopens.
+    var eff = 0;
     for (var wi = 0; wi < inputs.settings.weeks; wi++) {
       var monday = addDays(inputs.settings.roster_start, wi * 7);
       var days = [];
       for (var i = 0; i < NDAYS; i++) days.push(addDays(monday, i));
+      var closures = inputs.settings.closure_days || {};
+      if (days.every(function (d) { return closures[d]; })) {
+        var closedRows = CONTEXT_ROWS.concat(DUTY_SLOTS).concat(FIXED_DUTIES.map(function (fd) { return fd[0]; }))
+          .map(function (duty) { return { duty: duty, people: [] }; });
+        weeksOut.push({ monday: monday, assignments: closedRows, unfilled: [], repeat_picks: [] });
+        continue;
+      }
       var assignedByDuty = {};
       var repeatPicks = [];
 
@@ -2235,7 +2256,7 @@
         (inputs.duty_overrides || []).forEach(function (ov) {
           var a = assignedByDuty[ov.duty];
           if (ov.week !== monday || !a || a.length !== 1 || a[0] !== ov.name) return;
-          var gap = weeksSince(ov.name, ov.duty, wi);
+          var gap = weeksSince(ov.name, ov.duty, eff);
           if (gap !== null && gap < REPEAT_GAP_WEEKS) repeatPicks.push({ duty: ov.duty, name: ov.name, weeks_ago: gap });
         });
       } else {
@@ -2249,14 +2270,14 @@
           var ovSlot = slotOf[ov.name];
           if (!ovSlot || SLOTS.indexOf(ovSlot) < SLOTS.indexOf(DUTY_MIN_SLOT[ov.duty])) return;
           if (STRICT_DUTIES[ov.duty] && !DUTY_ELIGIBLE_SLOTS[ov.duty].has(ovSlot)) return;
-          var gap = weeksSince(ov.name, ov.duty, wi);
+          var gap = weeksSince(ov.name, ov.duty, eff);
           if (gap !== null && gap < REPEAT_GAP_WEEKS) repeatPicks.push({ duty: ov.duty, name: ov.name, weeks_ago: gap });
           remaining = remaining.filter(function (x) { return x !== ov.name; });
           assignedByDuty[ov.duty] = [ov.name];
         });
 
         var openDuties = DUTY_SLOTS.filter(function (d) { return !assignedByDuty[d]; });
-        var offset = pool.length ? wi % pool.length : 0;
+        var offset = pool.length ? eff % pool.length : 0;
         var tieOrder = pool.slice(offset).concat(pool.slice(0, offset));
         var people = tieOrder.filter(function (n) { return remaining.indexOf(n) !== -1 && slotOf[n]; });
         var keep = (has(keepWeeks, monday) && keepWeeks[monday]) || {};
@@ -2271,7 +2292,7 @@
           var minIndex = SLOTS.indexOf(DUTY_MIN_SLOT[duty]);
           var keptList = keep[duty] || [];
           people.forEach(function (n, k) {
-            var gap = weeksSince(n, duty, wi);
+            var gap = weeksSince(n, duty, eff);
             var kept = isExtra ? (keptList.length > 1 && keptList[1] === n) : (keptList.length > 0 && keptList[0] === n);
             if (SLOTS.indexOf(slotOf[n]) < minIndex || (STRICT_DUTIES[duty] && !DUTY_ELIGIBLE_SLOTS[duty].has(slotOf[n])) || (gap !== null && gap < REPEAT_GAP_WEEKS && !kept)) { row.push(D_FORBID); return; }
             var c = DUTY_ELIGIBLE_SLOTS[duty].has(slotOf[n]) ? 0 : D_NOT_IDEAL;
@@ -2299,7 +2320,7 @@
       }
 
       DUTY_SLOTS.forEach(function (duty) {
-        (assignedByDuty[duty] || []).forEach(function (n) { remember(n, duty, wi); });
+        (assignedByDuty[duty] || []).forEach(function (n) { remember(n, duty, eff); });
       });
       var unfilled = DUTY_SLOTS.filter(function (duty) { return !assignedByDuty[duty]; });
 
@@ -2313,6 +2334,7 @@
         assignments.push({ duty: duty, people: present.length ? present : names });
       });
       weeksOut.push({ monday: monday, assignments: assignments, unfilled: unfilled, repeat_picks: repeatPicks });
+      eff++;
     }
     return weeksOut;
   }
@@ -2589,7 +2611,7 @@
             var st = ks[1];
             if ((st.role !== 'rotating' && st.role !== 'paired') || !st.name) return;
             var c = week.cells.get(cellKey(ks[0], d));
-            if (!c || c.kind !== 'leave' || c.text === 'Bank Holiday') return;
+            if (!c || c.kind !== 'leave' || c.text === 'Bank Holiday' || (c.text || '').indexOf('Closed') === 0) return;
             if (working(week, ks[0]) || (prev && working(prev, ks[0]))) away.push(st.name);
           });
           if (away.length) awayOn[d] = away;
@@ -2692,8 +2714,9 @@
   // `priorWeeks` ({mondayIso: {duty: [people]}}, the archived
   // rosterHistory weeks) lets the duty rota's no-repeat rule see back past
   // the start of this build's own window.
-  function build(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, priorWeeks, priorSlots) {
+  function build(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, priorWeeks, priorSlots, closureDays) {
     var settings = buildSettings(rosterStartIso);
+    settings.closure_days = Object.assign({}, settings.closure_days, closureDays || {});
     var inputs = buildInputsFromDb(settings, staffDocs, leaveDocs, transferDocs, historySeed || {}, lastSlotSeed || {}, dutyOverrideDocs, priorSlots);
     var roster = buildRoster(inputs);
     var dutyWeeks = buildDutyRoster(inputs, roster, priorWeeks || {});
@@ -2708,8 +2731,9 @@
   // the app has a lockedRoster to protect; build() stays as-is for
   // callers (e.g. a staff add/remove, which deliberately reopens
   // everything) that want the plain, unprotected computation.
-  function buildProtected(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, lockedRoster, touchedRanges, lockedDuties, priorWeeks, highlightRanges, priorSlots, freeNames, freeRanges, dutyTouchedRanges, softRanges) {
+  function buildProtected(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, lockedRoster, touchedRanges, lockedDuties, priorWeeks, highlightRanges, priorSlots, freeNames, freeRanges, dutyTouchedRanges, softRanges, closureDays) {
     var settings = buildSettings(rosterStartIso);
+    settings.closure_days = Object.assign({}, settings.closure_days, closureDays || {});
     var inputs = buildInputsFromDb(settings, staffDocs, leaveDocs, transferDocs, historySeed || {}, lastSlotSeed || {}, dutyOverrideDocs, priorSlots);
     var roster = buildProtectedRoster(inputs, lockedRoster || {}, touchedRanges || [], highlightRanges, freeNames, freeRanges, softRanges);
     var dutyWeeks = buildProtectedDutyRoster(inputs, roster, lockedDuties || {}, dutyTouchedRanges || touchedRanges || [], priorWeeks || {});
@@ -2840,6 +2864,7 @@
     if(kind === 'leave'){
       var t = text.trim().toLowerCase();
       if(t === 'off') return 'daypill-off';
+      if(t.indexOf('closed') === 0) return 'daypill-holiday';
       if(t.indexOf('holiday') !== -1) return 'daypill-holiday';
       if(t.indexOf('maternity') !== -1) return 'daypill-maternity';
       if(t.indexOf('sick') !== -1) return 'daypill-sick';
@@ -3522,7 +3547,8 @@
   var formSave = $('formSave');
 
   var db = null;
-  var staffDocs = [], leaveDocs = [], transferDocs = [], changeLogDocs = [], dutyOverrideDocs = [];
+  var staffDocs = [], leaveDocs = [], transferDocs = [], changeLogDocs = [], dutyOverrideDocs = [], closureDocs = [];
+  var closureLoaded = false;
   // The team's own fairness state as of right before this build's roster
   // window starts (e.g. the paper roster for the week just before it) -
   // {history: {name: {slot: count}}, lastSlot: {name: slot}}, from the
@@ -3566,9 +3592,36 @@
   // transfers collection), each a {id, name, start, end, ...} fingerprint
   // - what computeTouchedRanges() diffs against the last build's
   // watermark to find which date ranges a NEW change actually covers.
+  // {isoDate: label} for every weekday the creche is closed: from each
+  // closure's first day up to the day before it reopens. The label is shown
+  // on every day cell and printed with the roster.
+  function closureMap(){
+    var out = {};
+    closureDocs.forEach(function(c){
+      if(!c.start || !c.reopens) return;
+      var label = (c.reason || '').trim() ? 'Closed – ' + (c.reason || '').trim() : 'Closed';
+      var d = c.start, guard = 0;
+      while(d < c.reopens && guard++ < 400){
+        var dow = new Date(d + 'T00:00:00').getDay();
+        if(dow >= 1 && dow <= 5) out[d] = label;
+        d = RosterEngine.addDays(d, 1);
+      }
+    });
+    return out;
+  }
+  function closureMapFor(start, reopens){
+    var keep = closureDocs;
+    closureDocs = [{start: start, reopens: reopens, reason: ''}];
+    var m = closureMap();
+    closureDocs = keep;
+    return m;
+  }
   function eventFingerprint(){
     var leaveEvents = leaveDocs.map(function(d){
       return {id: 'leave:'+d._id, name: d.name, start: d.start, end: d.end || null};
+    });
+    var closureEvents = closureDocs.map(function(d){
+      return {id: 'closure:'+d._id, name: '', start: d.start, end: null, closure: true, reopens: d.reopens, reason: d.reason || ''};
     });
     var transferEvents = transferDocs.map(function(d){
       return {
@@ -3583,7 +3636,7 @@
     var dutyOverrideEvents = dutyOverrideDocs.map(function(d){
       return {id: 'duty:'+d._id, name: d.name, start: d.week, end: d.week, duty: d.duty};
     });
-    return leaveEvents.concat(transferEvents).concat(dutyOverrideEvents);
+    return leaveEvents.concat(transferEvents).concat(dutyOverrideEvents).concat(closureEvents);
   }
   function staffFingerprint(){
     return JSON.stringify(
@@ -3630,20 +3683,26 @@
     var currEvents = eventFingerprint();
     var currById = {};
     currEvents.forEach(function(e){ currById[e.id] = e; });
-    var ranges = [], soft = [];
-    function add(e){ ranges.push([e.start, e.end || windowEnd]); }
+    var ranges = [], soft = [], closureFrom = null;
+    function add(e){
+      ranges.push([e.start, e.end || windowEnd]);
+      if(e.closure && (closureFrom === null || e.start < closureFrom)) closureFrom = e.start;
+    }
     // `soft`: days a NEW or changed event opened - they start from everyone's
     // saved shift. Days a REMOVED event opened are recomputed freely instead,
     // so taking a leave or swap back restores the natural shifts.
     currEvents.forEach(function(e){
       var p = prevById[e.id];
-      if(!p){ add(e); soft.push([e.start, e.end || windowEnd]); return; }
-      if(p.start !== e.start || p.end !== e.end || p.slot !== e.slot || p.text !== e.text || p.newFloor !== e.newFloor){
-        add(p); add(e); soft.push([e.start, e.end || windowEnd]);
+      // A closure opens everything after it for a fresh plan (the rotation resumes
+      // where it stopped), so it is never "soft" (kept on the saved shifts).
+      if(!p){ add(e); if(!e.closure) soft.push([e.start, e.end || windowEnd]); return; }
+      if(p.start !== e.start || p.end !== e.end || p.slot !== e.slot || p.text !== e.text || p.newFloor !== e.newFloor || p.reopens !== e.reopens || p.reason !== e.reason){
+        add(p); add(e); if(!e.closure) soft.push([e.start, e.end || windowEnd]);
       }
     });
     (prevEvents || []).forEach(function(e){ if(!currById[e.id]) add(e); });
     ranges.soft = soft;
+    ranges.closureFrom = closureFrom;
     return ranges;
   }
   var LOCKED_FULL_RANGE = [['0000-01-01', '9999-12-31']];
@@ -3663,6 +3722,15 @@
     var firstOpen = RosterEngine.addDays(rosterStart, SHARED_WEEKS * 7);
     var kept = {};
     for(var m in weeks){ if(m < firstOpen) kept[m] = weeks[m]; }
+    return kept;
+  }
+  // The saved duty plans, minus every week from a closure onward: those weeks are
+  // planned afresh so the duty rota resumes where it stopped.
+  function dutyLocksFor(rosterStart, closureFrom){
+    var weeks = effectiveLockedDuties(rosterStart);
+    if(!closureFrom) return weeks;
+    var from = RosterEngine.mondayOfWeek(closureFrom), kept = {};
+    for(var m in weeks){ if(m < from) kept[m] = weeks[m]; }
     return kept;
   }
   // {mondayIso: {duty: [people]}} from the archived weeks - what the duty
@@ -3752,7 +3820,7 @@
       // No lock to honour yet - this build is deliberately left open
       // everywhere; persistLock() then locks the whole freshly computed
       // roster as the baseline.
-      var out = RosterEngine.build(staffDocs, leaveDocs, transferDocs, rosterStart, dutyOverrideDocs, historySeed, lastSlotSeed, priorWeeks, priorSlots);
+      var out = RosterEngine.build(staffDocs, leaveDocs, transferDocs, rosterStart, dutyOverrideDocs, historySeed, lastSlotSeed, priorWeeks, priorSlots, closureMap());
       out.touchedRanges = LOCKED_FULL_RANGE;
       out.fullRelock = true;
       out.rosterStart = rosterStart;
@@ -3760,6 +3828,7 @@
     }
     var touched = computeTouchedRanges(watermarkDoc ? (watermarkDoc.events || []) : [], rosterStart);
     var softRanges = touched.soft;
+    var closureFrom = touched.closureFrom;
     var eventTouched = touched;
     // Who a staff change is about. A staff edit only ever reopens weeks that
     // haven't started (never the first SHARED_WEEKS of the window, never the
@@ -3788,8 +3857,8 @@
     }
     var out2 = RosterEngine.buildProtected(
       staffDocs, leaveDocs, transferDocs, rosterStart, dutyOverrideDocs, historySeed, lastSlotSeed,
-      lockedRosterDoc.slots || {}, touched, effectiveLockedDuties(rosterStart), priorWeeks, eventTouched, priorSlots,
-      subjects, freeRanges, dutyTouched, softRanges
+      lockedRosterDoc.slots || {}, touched, dutyLocksFor(rosterStart, closureFrom), priorWeeks, eventTouched, priorSlots,
+      subjects, freeRanges, dutyTouched, softRanges, closureMap()
     );
     out2.subjects = subjects;
     // For saving the lock: every day this change may have written to.
@@ -3881,7 +3950,7 @@
     buildErrorEl.style.display = '';
   }
   function recompute(){
-    if(!(staffLoaded && leaveLoaded && transferLoaded && dutyOverrideLoaded && historyLoaded && archiveLoaded)) return null;
+    if(!(staffLoaded && leaveLoaded && transferLoaded && dutyOverrideLoaded && historyLoaded && archiveLoaded && closureLoaded)) return null;
     try{
       var out = computeBuild();
       applyBuild(out);
@@ -4000,7 +4069,8 @@
   // "past": they live under History instead of cluttering this page.
   function isPastEvent(doc){
     var start = rosterStartAnchor || RosterEngine.mondayOfWeek(todayISO());
-    return !!doc.end && doc.end < start;
+    var end = doc.end || (doc.reopens ? RosterEngine.addDays(doc.reopens, -1) : null);
+    return !!end && end < start;
   }
   // Click-to-open buttons on the History page.
   document.querySelectorAll('.histtoggle').forEach(function(btn){
@@ -4025,6 +4095,7 @@
       if(gone.leave) leaveDocs = leaveDocs.filter(function(x){ return !gone.leave[x._id]; });
       if(gone.transfers) transferDocs = transferDocs.filter(function(x){ return !gone.transfers[x._id]; });
       if(gone.dutyOverrides) dutyOverrideDocs = dutyOverrideDocs.filter(function(x){ return !gone.dutyOverrides[x._id]; });
+      if(gone.closures) closureDocs = closureDocs.filter(function(x){ return !gone.closures[x._id]; });
       if(gone.changelog){ changeLogDocs = changeLogDocs.filter(function(x){ return !gone.changelog[x._id]; }); renderChangeLog(changeLogDocs); }
       renderEventList(); renderAdjustList(); recompute();
       if(afterLog) await logChange('Cleared ' + refs.length + ' old ' + what + '.', null, before);
@@ -4058,19 +4129,22 @@
     if(!items.length){ host.innerHTML = '<div class="empty">No past leave or transfers.</div>'; return; }
     host.innerHTML = monthGroupsHTML(items, function(it){ return it.doc.start; }, function(it){
       var d = it.doc;
-      var meta = it.type === 'leave'
+      var meta = it.type === 'closure'
+        ? esc(fmtDate(d.start)) + ' – reopened ' + esc(fmtDate(d.reopens))
+        : it.type === 'leave'
         ? esc(fmtDate(d.start)) + ' – ' + (d.end ? esc(fmtDate(d.end)) : 'until back')
         : 'from ' + esc(fmtDate(d.start)) + (d.end ? ' to ' + esc(fmtDate(d.end)) : '');
-      return '<div class="item"><div><div class="name">' + esc(d.name) + '</div><div class="meta">' + meta + '</div></div>' +
-        '<span class="pill ' + (it.type === 'leave' ? 'leave' : 'transfer') + '">' + esc(it.type === 'leave' ? d.kind : 'transfer') + '</span></div>';
+      return '<div class="item"><div><div class="name">' + (it.type === 'closure' ? 'Creche closed' + (d.reason ? ': ' + esc(d.reason) : '') : esc(d.name)) + '</div><div class="meta">' + meta + '</div></div>' +
+        '<span class="pill ' + (it.type === 'transfer' ? 'transfer' : 'leave') + '">' + esc(it.type === 'leave' ? d.kind : it.type === 'closure' ? 'closed' : 'transfer') + '</span></div>';
     });
-    addDeleteButton(host, 'past leave & transfers', 'past leave and transfer records', items.map(function(it){ return {col: it.type === 'leave' ? 'leave' : 'transfers', id: it.doc._id}; }), true);
+    addDeleteButton(host, 'past leave & transfers', 'past leave and transfer records', items.map(function(it){ return {col: it.type === 'closure' ? 'closures' : it.type === 'leave' ? 'leave' : 'transfers', id: it.doc._id}; }), true);
   }
   function renderEventList(){
     var el = $('eventList');
     el.innerHTML = '';
     var items = [];
     leaveDocs.forEach(function(l){ items.push({type:'leave', doc:l}); });
+    closureDocs.forEach(function(c){ items.push({type:'closure', doc:c}); });
     // Shift adjustments piggyback on this same collection (slot/text set)
     // but show under "Manual adjustments" instead - see renderAdjustList.
     transferDocs.filter(function(t){ return !(t.slot || t.text); }).forEach(function(t){ items.push({type:'transfer', doc:t}); });
@@ -4080,7 +4154,12 @@
     items.forEach(function(it){
       var row = document.createElement('div');
       row.className = 'item';
-      if(it.type === 'leave'){
+      if(it.type === 'closure'){
+        var cl = it.doc;
+        row.innerHTML =
+          '<div><div class="name">Creche closed'+(cl.reason ? ': '+esc(cl.reason) : '')+'</div><div class="meta">'+esc(fmtDate(cl.start))+' – reopens '+esc(fmtDate(cl.reopens))+'</div></div>' +
+          '<span class="pill leave">closed</span>';
+      } else if(it.type === 'leave'){
         var l = it.doc;
         row.innerHTML =
           '<div><div class="name">'+esc(l.name)+'</div><div class="meta">'+esc(fmtDate(l.start))+' – '+(l.end?esc(fmtDate(l.end)):'until back')+'</div></div>' +
@@ -4094,8 +4173,8 @@
       var del = document.createElement('button');
       del.className = 'xbtn';
       del.textContent = '✕';
-      var label = it.type === 'leave' ? (it.doc.kind + ' for ' + it.doc.name) : ('the transfer for ' + it.doc.name);
-      del.onclick = function(){ deleteDoc(it.type === 'leave' ? 'leave' : 'transfers', it.doc._id, label, true, it.doc.name); };
+      var label = it.type === 'closure' ? 'the creche closure' + (it.doc.reason ? ' (' + it.doc.reason + ')' : '') : it.type === 'leave' ? (it.doc.kind + ' for ' + it.doc.name) : ('the transfer for ' + it.doc.name);
+      del.onclick = function(){ deleteDoc(it.type === 'closure' ? 'closures' : it.type === 'leave' ? 'leave' : 'transfers', it.doc._id, label, true, it.type === 'closure' ? null : it.doc.name); };
       row.appendChild(del);
       el.appendChild(row);
     });
@@ -4234,15 +4313,15 @@
     if(previewResolve){ previewResolve(previewDialog.returnValue === 'yes'); previewResolve = null; }
   });
   function simulateChange(mutate){
-    var keep = {st: staffDocs, tr: transferDocs, lv: leaveDocs, du: dutyOverrideDocs};
+    var keep = {st: staffDocs, tr: transferDocs, lv: leaveDocs, du: dutyOverrideDocs, cl: closureDocs};
     try{
-      staffDocs = staffDocs.slice(); transferDocs = transferDocs.slice(); leaveDocs = leaveDocs.slice(); dutyOverrideDocs = dutyOverrideDocs.slice();
+      staffDocs = staffDocs.slice(); transferDocs = transferDocs.slice(); leaveDocs = leaveDocs.slice(); dutyOverrideDocs = dutyOverrideDocs.slice(); closureDocs = closureDocs.slice();
       mutate();
       return computeBuild();
     } catch(e){
       return null;
     } finally {
-      staffDocs = keep.st; transferDocs = keep.tr; leaveDocs = keep.lv; dutyOverrideDocs = keep.du;
+      staffDocs = keep.st; transferDocs = keep.tr; leaveDocs = keep.lv; dutyOverrideDocs = keep.du; closureDocs = keep.cl;
     }
   }
   function describeDays(texts){
@@ -4457,6 +4536,7 @@
         if(collection === 'leave') leaveDocs = leaveDocs.filter(function(x){ return x._id !== id; });
         if(collection === 'transfers') transferDocs = transferDocs.filter(function(x){ return x._id !== id; });
         if(collection === 'dutyOverrides') dutyOverrideDocs = dutyOverrideDocs.filter(function(x){ return x._id !== id; });
+        if(collection === 'closures') closureDocs = closureDocs.filter(function(x){ return x._id !== id; });
         renderAdjustList();
         recompute();
         await logChange('Remove ' + label + '.', personName, beforeRoster);
@@ -4496,6 +4576,12 @@
       recompute();
     }, function(){ $('staffList').innerHTML = '<div class="empty">Could not load staff.</div>'; });
 
+    db.collection('closures').onSnapshot(function(snap){
+      closureDocs = snap.docs.map(function(d){ return Object.assign({}, d.data() || {}, { _id: d.id }); });
+      closureLoaded = true;
+      renderEventList();
+      recompute();
+    }, function(){ closureLoaded = true; recompute(); });
     db.collection('leave').onSnapshot(function(snap){
       leaveDocs = snap.docs.map(function(d){ return Object.assign({}, d.data() || {}, { _id: d.id }); });
       leaveLoaded = true;
@@ -4561,14 +4647,14 @@
   function applyUndoLocal(ops){
     ops.forEach(function(o){
       if(o.op === 'dropSlots') return;
-      var key = {staff: 'staffDocs', transfers: 'transferDocs', leave: 'leaveDocs', dutyOverrides: 'dutyOverrideDocs'}[o.col];
+      var key = {staff: 'staffDocs', transfers: 'transferDocs', leave: 'leaveDocs', dutyOverrides: 'dutyOverrideDocs', closures: 'closureDocs'}[o.col];
       if(!key) return;
-      var arr = key === 'staffDocs' ? staffDocs : key === 'transferDocs' ? transferDocs : key === 'leaveDocs' ? leaveDocs : dutyOverrideDocs;
+      var arr = key === 'staffDocs' ? staffDocs : key === 'transferDocs' ? transferDocs : key === 'leaveDocs' ? leaveDocs : key === 'closureDocs' ? closureDocs : dutyOverrideDocs;
       var out = o.op === 'delete'
         ? arr.filter(function(x){ return x._id !== o.id; })
         : arr.map(function(x){ return x._id === o.id ? Object.assign({}, x, o.data) : x; });
       if(key === 'staffDocs') staffDocs = out; else if(key === 'transferDocs') transferDocs = out;
-      else if(key === 'leaveDocs') leaveDocs = out; else dutyOverrideDocs = out;
+      else if(key === 'leaveDocs') leaveDocs = out; else if(key === 'closureDocs') closureDocs = out; else dutyOverrideDocs = out;
     });
   }
   async function undoLastChange(entry){
@@ -4749,6 +4835,22 @@
       refreshTrEff();
       refreshTransferRoomField();
       renderShiftHint();
+    } else if(action === 'close-creche'){
+      formTitle.textContent = 'Close creche';
+      formBody.innerHTML =
+        field('Closed from (first closed day)', '<input id="f_cstart" type="date" value="'+todayISO()+'">') +
+        field('Reopens on (first open day)', '<input id="f_creopen" type="date">') +
+        field('Reason (printed on the roster for all staff)', '<input id="f_creason" type="text" placeholder="e.g. Christmas break">') +
+        '<div class="note" id="f_chint" style="margin-top:-8px;"></div>' +
+        '<p class="note" style="margin:0;">Every weekday from the closing day up to the day before it reopens shows “Closed – reason” for everyone. Shifts and cleaning duties pause, then carry on from where they stopped when the creche reopens, so nobody loses or gains a turn. Leave inside the closure simply shows as closed.</p>';
+      var chint = function(){
+        var a = $('f_cstart').value, b = $('f_creopen').value;
+        if(!a || !b){ $('f_chint').textContent = ''; return; }
+        if(b <= a){ $('f_chint').textContent = 'The reopening day must be after the closing day.'; return; }
+        var n = Object.keys(closureMapFor(a, b)).length;
+        $('f_chint').textContent = n + ' weekday' + (n === 1 ? '' : 's') + ' closed: ' + fmtDate(a) + ' to the day before ' + fmtDate(b) + '.';
+      };
+      $('f_cstart').oninput = chint; $('f_creopen').oninput = chint;
     } else if(action in LEAVE_KIND_BY_ACTION){
       var kind = LEAVE_KIND_BY_ACTION[action];
       formTitle.textContent = 'Add ' + kind;
@@ -4960,7 +5062,33 @@
     if(!db){ formErr.textContent = 'Not connected.'; return; }
     formSave.disabled = true;
     try{
-      if(currentAction === 'shared-upto'){
+      if(currentAction === 'close-creche'){
+        var cStart = $('f_cstart').value, cReopen = $('f_creopen').value, cReason = ($('f_creason').value || '').trim();
+        if(!cStart || !cReopen){ formErr.textContent = 'Pick the closing day and the reopening day.'; formSave.disabled = false; return; }
+        if(cReopen <= cStart){ formErr.textContent = 'The reopening day must be after the closing day.'; formSave.disabled = false; return; }
+        if(!Object.keys(closureMapFor(cStart, cReopen)).length){ formErr.textContent = 'That range has no weekdays.'; formSave.disabled = false; return; }
+        var closureDoc = { start: cStart, reopens: cReopen, reason: cReason, createdAt: todayISO() };
+        var okCl = await confirmChange('Closing the creche', 'Everyone', function(){
+          closureDocs.push(Object.assign({_id: '__preview__'}, closureDoc));
+        });
+        if(!okCl){ formSave.disabled = false; return; }
+        var beforeRosterCl = lastBuildOut ? lastBuildOut.roster : null;
+        var cref = await db.collection('closures').add(closureDoc);
+        var closureId = cref && cref.id;
+        closureDocs = closureDocs.filter(function(x){ return x._id !== closureId; }).concat([Object.assign({_id: closureId}, closureDoc)]);
+        if(!recompute()){
+          if(closureId) await db.collection('closures').doc(closureId).delete();
+          closureDocs = closureDocs.filter(function(x){ return x._id !== closureId; });
+          recompute();
+          formErr.textContent = 'Could not close the creche: ' + lastBuildErrorMessage;
+          formSave.disabled = false;
+          return;
+        }
+        await logChange('Creche closed from ' + fmtDate(cStart) + ', reopens ' + fmtDate(cReopen) + (cReason ? ' (' + cReason + ')' : '') + '.', null, beforeRosterCl,
+          {name: 'Everyone', ops: closureId ? [{col: 'closures', id: closureId, op: 'delete'}] : []});
+        renderEventList();
+        toast('Creche closure saved. The roster resumes on ' + fmtDate(cReopen) + '.');
+      } else if(currentAction === 'shared-upto'){
         var sv = $('f_shared').value || '';
         await db.collection('settings').doc('sharedUpTo').set({date: sv || null});
         sharedUpToDoc = {date: sv || null};

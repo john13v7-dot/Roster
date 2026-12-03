@@ -11,6 +11,7 @@ from (sample_inputs today); only staff/leave/transfers are replaced.
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import Any, Dict, List, Optional
 
 from .models import SLOTS, DutyOverride, Inputs, Leave, Override, Settings, Staff
@@ -91,6 +92,25 @@ def _seed_new_joiner_history(
         if st.role in scheduled and st.name and st.name not in seeded:
             seeded[st.name] = dict(avg)
     return seeded
+
+
+def closure_days_from_docs(docs: List[Dict[str, Any]]) -> Dict[date, str]:
+    """{date: label} for every weekday the creche is closed: from each
+    closure doc's `start` up to the day before `reopens`. The label (shown on
+    every day cell and printed) is "Closed - <reason>"."""
+    out: Dict[date, str] = {}
+    for doc in docs or []:
+        if not doc.get("start") or not doc.get("reopens"):
+            continue
+        start, reopens = parse_date(doc["start"]), parse_date(doc["reopens"])
+        reason = (doc.get("reason") or "").strip()
+        label = "Closed \u2013 " + reason if reason else "Closed"
+        d = start
+        while d < reopens:
+            if d.weekday() < 5:
+                out[d] = label
+            d += timedelta(days=1)
+    return out
 
 
 def build_inputs_from_db(

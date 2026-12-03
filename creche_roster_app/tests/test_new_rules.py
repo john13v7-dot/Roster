@@ -479,3 +479,53 @@ class SwapDoesNotColourTheRestOfTheWeek(unittest.TestCase):
         # Mon-Wed he is on his normal early shift while Irene is away: not coloured
         # as "covering" just because the two swapped days happen to be late.
         self.assertEqual(flags, [False] * 5)
+
+
+class CreCheClosure(unittest.TestCase):
+    """A creche closure pauses the rotation: when it reopens, everyone's turn is
+    exactly where it would have been had the closed weeks not existed."""
+
+    def _closed(self, inp, mondays):
+        closure = {}
+        for m in mondays:
+            for i in range(5):
+                closure[m + timedelta(days=i)] = "Closed – Storm"
+        return dataclasses.replace(inp, settings=dataclasses.replace(inp.settings, closure_days=closure))
+
+    def test_rotation_and_duties_resume_where_they_stopped(self):
+        from creche_roster.duties import build_duty_roster
+        start = date(2026, 11, 9)
+        short = inputs(start, 4)
+        long_ = self._closed(inputs(start, 6), [start + timedelta(weeks=2), start + timedelta(weeks=3)])
+        rs, rl = build_roster(short), build_roster(long_)
+        names = [(k, st) for k, st in rs.staff_keys if st.role in ("rotating", "paired") and st.name]
+        for (k, st), (k2, st2) in zip(names, [(k, st) for k, st in rl.staff_keys if st.role in ("rotating", "paired") and st.name]):
+            for a, b in ((0, 0), (1, 1), (2, 4), (3, 5)):
+                sa = [rs.weeks[a].cells[(k, d)].slot for d in rs.weeks[a].days]
+                sb = [rl.weeks[b].cells[(k2, d)].slot for d in rl.weeks[b].days]
+                self.assertEqual(sa, sb, (st.name, a, b))
+        ds, dl = build_duty_roster(short, rs), build_duty_roster(long_, rl)
+        pick = lambda w: {a["duty"]: a["people"] for a in w["assignments"]}
+        self.assertEqual(pick(ds[2]), pick(dl[4]))
+        self.assertEqual(pick(ds[3]), pick(dl[5]))
+
+    def test_closed_days_show_the_reason_for_everyone(self):
+        start = date(2026, 11, 9)
+        r = build_roster(self._closed(inputs(start, 3), [start + timedelta(weeks=1)]))
+        w = r.weeks[1]
+        for k, st in r.staff_keys:
+            if st.role in ("rotating", "paired", "fixed", "static") and st.name:
+                for d in w.days:
+                    c = w.cells[(k, d)]
+                    self.assertEqual((c.kind, c.text), ("leave", "Closed – Storm"), (st.name, d))
+
+    def test_closed_days_never_look_like_cover(self):
+        from creche_roster.engine import build_protected_roster, extract_locked_slots
+        start = date(2026, 11, 9)
+        inp = self._closed(inputs(start, 3), [start + timedelta(weeks=1)])
+        locked = extract_locked_slots(build_roster(inputs(start, 3)))
+        r = build_protected_roster(inp, locked, [])
+        for w in r.weeks:
+            for k, st in r.staff_keys:
+                for d in w.days:
+                    self.assertEqual(w.cells[(k, d)].cover_for, [], (st.name, d))

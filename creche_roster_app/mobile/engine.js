@@ -1201,10 +1201,15 @@
     }
     function costFn(name, slot) { return cost(hist, lastSlot, name, slot); }
 
+    // A week the creche is closed on every day does not use up anyone's turn:
+    // the rotation, the fairness memory and the tie-break order carry on from
+    // the last open week when it reopens. rotWi counts open weeks.
+    var rotWi = 0;
     for (var wi = 0; wi < s.weeks; wi++) {
       var monday = addDays(s.roster_start, wi * 7);
       var days = [];
       for (var i = 0; i < NDAYS; i++) days.push(addDays(monday, i));
+      var fullyClosed = days.every(function (d) { return s.closure_days && s.closure_days[d]; });
       var present = {};
       for (var n5 in byName) present[n5] = days.filter(function (d) { return !leaveKind(n5, d) && !preRot(n5, d); });
       var newRules = !!(newStart && monday >= newStart);
@@ -1305,12 +1310,12 @@
             var extTaken = copyTaken(takenByRoom);
             if (idealBase === undefined) {
               if (newRules) {
-                Object.assign(base, assignWeeklyBaseV2(members, pre, s.min_open[floor], minClose, win, windowWeeks, lastSlot, wi, roomOf, takenByRoom, groupOf));
+                Object.assign(base, assignWeeklyBaseV2(members, pre, s.min_open[floor], minClose, win, windowWeeks, lastSlot, rotWi, roomOf, takenByRoom, groupOf));
               } else {
-                Object.assign(base, assignWeeklyBase(members, pre, s.min_open[floor], minClose, hist, lastSlot, wi, roomOf, takenByRoom, s.weeks));
+                Object.assign(base, assignWeeklyBase(members, pre, s.min_open[floor], minClose, hist, lastSlot, rotWi, roomOf, takenByRoom, s.weeks));
               }
             } else {
-              Object.assign(base, patchWeeklyBase(members, idealBase, pre, s.min_open[floor], minClose, hist, lastSlot, wi, roomOf, takenByRoom, s.weeks, !newRules));
+              Object.assign(base, patchWeeklyBase(members, idealBase, pre, s.min_open[floor], minClose, hist, lastSlot, rotWi, roomOf, takenByRoom, s.weeks, !newRules));
             }
             if (newRules && (idealBase === undefined || idealBase === null)) {
               var mine = {};
@@ -1476,39 +1481,43 @@
           day: mdays[0], week: wi,
         });
       });
-      for (var nwk in win) {
-        var rr = roomOf[nwk], held = {};
-        if (rr) {
-          for (var oo in byName) {
-            if (Object.prototype.hasOwnProperty.call(base, oo) && byName[oo].role !== 'rotating' && roomOf[oo] === rr) held[base[oo]] = true;
+      if (!fullyClosed) {
+        for (var nwk in win) {
+          var rr = roomOf[nwk], held = {};
+          if (rr) {
+            for (var oo in byName) {
+              if (Object.prototype.hasOwnProperty.call(base, oo) && byName[oo].role !== 'rotating' && roomOf[oo] === rr) held[base[oo]] = true;
+            }
+          }
+          win[nwk].push([Object.prototype.hasOwnProperty.call(base, nwk) ? base[nwk] : null, !!held.early, !!held.late]);
+        }
+
+        for (var n8 in byName) {
+          var slots = days.map(function (d) { return cells.get(cellKey(n8, d)); })
+            .filter(function (c) { return c && c.kind === 'shift'; })
+            .map(function (c) { return c.slot; });
+          slots.forEach(function (sl) { period[n8][sl] = (period[n8][sl] || 0) + 1; });
+          if (slots.length) lastSlot[n8] = mostCommonSlot(slots);
+          // hist (which decides *future* weeks' base-slot ordering) is
+          // credited for the week's whole base slot, not just the days
+          // actually worked - so a mid-week leave changes only that
+          // person's own cells (and, when cover genuinely needs it, someone
+          // else's matching day via the daily repair pass) instead of
+          // quietly shifting everyone else's rotation in later weeks just
+          // because the absent person's own count came out lower than a
+          // full week would have given them. period (the Fairness screen)
+          // stays truthful to days actually worked.
+          if (Object.prototype.hasOwnProperty.call(base, n8)) {
+            var creditSlot = base[n8];
+            hist[n8][creditSlot] = (hist[n8][creditSlot] || 0) + NDAYS;
+            lastSlot[n8] = creditSlot;
+          } else {
+            slots.forEach(function (sl) { hist[n8][sl] = (hist[n8][sl] || 0) + 1; });
           }
         }
-        win[nwk].push([Object.prototype.hasOwnProperty.call(base, nwk) ? base[nwk] : null, !!held.early, !!held.late]);
+        rotWi++;
       }
 
-      for (var n8 in byName) {
-        var slots = days.map(function (d) { return cells.get(cellKey(n8, d)); })
-          .filter(function (c) { return c && c.kind === 'shift'; })
-          .map(function (c) { return c.slot; });
-        slots.forEach(function (sl) { period[n8][sl] = (period[n8][sl] || 0) + 1; });
-        if (slots.length) lastSlot[n8] = mostCommonSlot(slots);
-        // hist (which decides *future* weeks' base-slot ordering) is
-        // credited for the week's whole base slot, not just the days
-        // actually worked - so a mid-week leave changes only that
-        // person's own cells (and, when cover genuinely needs it, someone
-        // else's matching day via the daily repair pass) instead of
-        // quietly shifting everyone else's rotation in later weeks just
-        // because the absent person's own count came out lower than a
-        // full week would have given them. period (the Fairness screen)
-        // stays truthful to days actually worked.
-        if (Object.prototype.hasOwnProperty.call(base, n8)) {
-          var creditSlot = base[n8];
-          hist[n8][creditSlot] = (hist[n8][creditSlot] || 0) + NDAYS;
-          lastSlot[n8] = creditSlot;
-        } else {
-          slots.forEach(function (sl) { hist[n8][sl] = (hist[n8][sl] || 0) + 1; });
-        }
-      }
     }
 
     balanceProtectedSlots(weeks, byName, roomOf, period, hist, lastSlot, inputs.last_slot, nOldWeeks);
@@ -1703,10 +1712,21 @@
     }
 
     var weeksOut = [];
+    // `eff` counts the weeks the creche was open: a week closed on every day
+    // does not use up anyone's turn, so the no-repeat gaps and the tie-break
+    // order carry on from the last open week when it reopens.
+    var eff = 0;
     for (var wi = 0; wi < inputs.settings.weeks; wi++) {
       var monday = addDays(inputs.settings.roster_start, wi * 7);
       var days = [];
       for (var i = 0; i < NDAYS; i++) days.push(addDays(monday, i));
+      var closures = inputs.settings.closure_days || {};
+      if (days.every(function (d) { return closures[d]; })) {
+        var closedRows = CONTEXT_ROWS.concat(DUTY_SLOTS).concat(FIXED_DUTIES.map(function (fd) { return fd[0]; }))
+          .map(function (duty) { return { duty: duty, people: [] }; });
+        weeksOut.push({ monday: monday, assignments: closedRows, unfilled: [], repeat_picks: [] });
+        continue;
+      }
       var assignedByDuty = {};
       var repeatPicks = [];
 
@@ -1718,7 +1738,7 @@
         (inputs.duty_overrides || []).forEach(function (ov) {
           var a = assignedByDuty[ov.duty];
           if (ov.week !== monday || !a || a.length !== 1 || a[0] !== ov.name) return;
-          var gap = weeksSince(ov.name, ov.duty, wi);
+          var gap = weeksSince(ov.name, ov.duty, eff);
           if (gap !== null && gap < REPEAT_GAP_WEEKS) repeatPicks.push({ duty: ov.duty, name: ov.name, weeks_ago: gap });
         });
       } else {
@@ -1732,14 +1752,14 @@
           var ovSlot = slotOf[ov.name];
           if (!ovSlot || SLOTS.indexOf(ovSlot) < SLOTS.indexOf(DUTY_MIN_SLOT[ov.duty])) return;
           if (STRICT_DUTIES[ov.duty] && !DUTY_ELIGIBLE_SLOTS[ov.duty].has(ovSlot)) return;
-          var gap = weeksSince(ov.name, ov.duty, wi);
+          var gap = weeksSince(ov.name, ov.duty, eff);
           if (gap !== null && gap < REPEAT_GAP_WEEKS) repeatPicks.push({ duty: ov.duty, name: ov.name, weeks_ago: gap });
           remaining = remaining.filter(function (x) { return x !== ov.name; });
           assignedByDuty[ov.duty] = [ov.name];
         });
 
         var openDuties = DUTY_SLOTS.filter(function (d) { return !assignedByDuty[d]; });
-        var offset = pool.length ? wi % pool.length : 0;
+        var offset = pool.length ? eff % pool.length : 0;
         var tieOrder = pool.slice(offset).concat(pool.slice(0, offset));
         var people = tieOrder.filter(function (n) { return remaining.indexOf(n) !== -1 && slotOf[n]; });
         var keep = (has(keepWeeks, monday) && keepWeeks[monday]) || {};
@@ -1754,7 +1774,7 @@
           var minIndex = SLOTS.indexOf(DUTY_MIN_SLOT[duty]);
           var keptList = keep[duty] || [];
           people.forEach(function (n, k) {
-            var gap = weeksSince(n, duty, wi);
+            var gap = weeksSince(n, duty, eff);
             var kept = isExtra ? (keptList.length > 1 && keptList[1] === n) : (keptList.length > 0 && keptList[0] === n);
             if (SLOTS.indexOf(slotOf[n]) < minIndex || (STRICT_DUTIES[duty] && !DUTY_ELIGIBLE_SLOTS[duty].has(slotOf[n])) || (gap !== null && gap < REPEAT_GAP_WEEKS && !kept)) { row.push(D_FORBID); return; }
             var c = DUTY_ELIGIBLE_SLOTS[duty].has(slotOf[n]) ? 0 : D_NOT_IDEAL;
@@ -1782,7 +1802,7 @@
       }
 
       DUTY_SLOTS.forEach(function (duty) {
-        (assignedByDuty[duty] || []).forEach(function (n) { remember(n, duty, wi); });
+        (assignedByDuty[duty] || []).forEach(function (n) { remember(n, duty, eff); });
       });
       var unfilled = DUTY_SLOTS.filter(function (duty) { return !assignedByDuty[duty]; });
 
@@ -1796,6 +1816,7 @@
         assignments.push({ duty: duty, people: present.length ? present : names });
       });
       weeksOut.push({ monday: monday, assignments: assignments, unfilled: unfilled, repeat_picks: repeatPicks });
+      eff++;
     }
     return weeksOut;
   }
@@ -2072,7 +2093,7 @@
             var st = ks[1];
             if ((st.role !== 'rotating' && st.role !== 'paired') || !st.name) return;
             var c = week.cells.get(cellKey(ks[0], d));
-            if (!c || c.kind !== 'leave' || c.text === 'Bank Holiday') return;
+            if (!c || c.kind !== 'leave' || c.text === 'Bank Holiday' || (c.text || '').indexOf('Closed') === 0) return;
             if (working(week, ks[0]) || (prev && working(prev, ks[0]))) away.push(st.name);
           });
           if (away.length) awayOn[d] = away;
@@ -2175,8 +2196,9 @@
   // `priorWeeks` ({mondayIso: {duty: [people]}}, the archived
   // rosterHistory weeks) lets the duty rota's no-repeat rule see back past
   // the start of this build's own window.
-  function build(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, priorWeeks, priorSlots) {
+  function build(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, priorWeeks, priorSlots, closureDays) {
     var settings = buildSettings(rosterStartIso);
+    settings.closure_days = Object.assign({}, settings.closure_days, closureDays || {});
     var inputs = buildInputsFromDb(settings, staffDocs, leaveDocs, transferDocs, historySeed || {}, lastSlotSeed || {}, dutyOverrideDocs, priorSlots);
     var roster = buildRoster(inputs);
     var dutyWeeks = buildDutyRoster(inputs, roster, priorWeeks || {});
@@ -2191,8 +2213,9 @@
   // the app has a lockedRoster to protect; build() stays as-is for
   // callers (e.g. a staff add/remove, which deliberately reopens
   // everything) that want the plain, unprotected computation.
-  function buildProtected(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, lockedRoster, touchedRanges, lockedDuties, priorWeeks, highlightRanges, priorSlots, freeNames, freeRanges, dutyTouchedRanges, softRanges) {
+  function buildProtected(staffDocs, leaveDocs, transferDocs, rosterStartIso, dutyOverrideDocs, historySeed, lastSlotSeed, lockedRoster, touchedRanges, lockedDuties, priorWeeks, highlightRanges, priorSlots, freeNames, freeRanges, dutyTouchedRanges, softRanges, closureDays) {
     var settings = buildSettings(rosterStartIso);
+    settings.closure_days = Object.assign({}, settings.closure_days, closureDays || {});
     var inputs = buildInputsFromDb(settings, staffDocs, leaveDocs, transferDocs, historySeed || {}, lastSlotSeed || {}, dutyOverrideDocs, priorSlots);
     var roster = buildProtectedRoster(inputs, lockedRoster || {}, touchedRanges || [], highlightRanges, freeNames, freeRanges, softRanges);
     var dutyWeeks = buildProtectedDutyRoster(inputs, roster, lockedDuties || {}, dutyTouchedRanges || touchedRanges || [], priorWeeks || {});

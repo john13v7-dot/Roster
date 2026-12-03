@@ -1099,9 +1099,14 @@ def build_roster(inputs: Inputs) -> Roster:
     def cost_fn(name: str, slot: str) -> float:
         return _cost(hist, last_slot, name, slot)
 
+    # A week the creche is closed on every day does not use up anyone's turn:
+    # the rotation, the fairness memory and the tie-break order all carry on
+    # from the last open week when it reopens. `rot_wi` counts open weeks.
+    rot_wi = 0
     for wi in range(s.weeks):
         monday = s.roster_start + timedelta(weeks=wi)
         days = [monday + timedelta(days=i) for i in range(NDAYS)]
+        fully_closed = all(d in s.closure_days for d in days)
         present = {n: [d for d in days if not leave_kind(n, d) and not pre_rot(n, d)] for n in by_name}
         new_rules = bool(new_start and monday >= new_start)
         # A room move applies from its date; weeks before it keep the old room.
@@ -1218,20 +1223,20 @@ def build_roster(inputs: Inputs) -> Roster:
                             base.update(
                                 _assign_weekly_base_v2(
                                     members, pre, s.min_open[floor], min_close, window, window_weeks,
-                                    last_slot, wi, room_of, taken_by_room, group_of,
+                                    last_slot, rot_wi, room_of, taken_by_room, group_of,
                                 )
                             )
                         else:
                             base.update(
                                 _assign_weekly_base(
-                                    members, pre, s.min_open[floor], min_close, hist, last_slot, wi,
+                                    members, pre, s.min_open[floor], min_close, hist, last_slot, rot_wi,
                                     room_of, taken_by_room, s.weeks,
                                 )
                             )
                     else:
                         base.update(
                             _patch_weekly_base(
-                                members, ideal_base, pre, s.min_open[floor], min_close, hist, last_slot, wi,
+                                members, ideal_base, pre, s.min_open[floor], min_close, hist, last_slot, rot_wi,
                                 room_of, taken_by_room, s.weeks, not new_rules,
                             )
                         )
@@ -1436,38 +1441,40 @@ def build_roster(inputs: Inputs) -> Roster:
                     wi,
                 )
             )
-        for n in window:
-            r = room_of.get(n)
-            held = {base[o] for o, st2 in by_name.items() if o in base and st2.role != "rotating" and room_of.get(o) == r} if r else set()
-            window[n].append((base.get(n), "early" in held, "late" in held))
+        if not fully_closed:
+            for n in window:
+                r = room_of.get(n)
+                held = {base[o] for o, st2 in by_name.items() if o in base and st2.role != "rotating" and room_of.get(o) == r} if r else set()
+                window[n].append((base.get(n), "early" in held, "late" in held))
 
-        # ---- update fairness memory ------------------------------------
-        for n in by_name:
-            slots = [cells[(n, d)].slot for d in days if cells[(n, d)].kind == "shift"]
-            for sl in slots:
-                period[n][sl] += 1
-            if slots:
-                last_slot[n] = _most_common_slot(slots)
-            # hist (which decides *future* weeks' base-slot ordering) is
-            # credited for the week's whole base slot, not just the days
-            # actually worked - so a leave that doesn't empty the whole
-            # week (the person still has a base slot that week) changes
-            # only that person's own cells and whichever day(s) genuinely
-            # need someone else to cover, via the daily repair pass above -
-            # not everyone else's rotation in the weeks that follow, just
-            # because the absent person's own count came out lower than a
-            # full week would have given them. (A leave that empties the
-            # whole week has no base slot to credit here, and needs the
-            # rest of the team's real slots that week to genuinely change
-            # to cover it - that part of the rebalancing is real and does
-            # carry forward, same as it always has.) period (the Fairness
-            # screen) stays truthful to days actually worked either way.
-            if n in base:
-                hist[n][base[n]] += NDAYS
-                last_slot[n] = base[n]
-            else:
+            # ---- update fairness memory ------------------------------------
+            for n in by_name:
+                slots = [cells[(n, d)].slot for d in days if cells[(n, d)].kind == "shift"]
                 for sl in slots:
-                    hist[n][sl] += 1
+                    period[n][sl] += 1
+                if slots:
+                    last_slot[n] = _most_common_slot(slots)
+                # hist (which decides *future* weeks' base-slot ordering) is
+                # credited for the week's whole base slot, not just the days
+                # actually worked - so a leave that doesn't empty the whole
+                # week (the person still has a base slot that week) changes
+                # only that person's own cells and whichever day(s) genuinely
+                # need someone else to cover, via the daily repair pass above -
+                # not everyone else's rotation in the weeks that follow, just
+                # because the absent person's own count came out lower than a
+                # full week would have given them. (A leave that empties the
+                # whole week has no base slot to credit here, and needs the
+                # rest of the team's real slots that week to genuinely change
+                # to cover it - that part of the rebalancing is real and does
+                # carry forward, same as it always has.) period (the Fairness
+                # screen) stays truthful to days actually worked either way.
+                if n in base:
+                    hist[n][base[n]] += NDAYS
+                    last_slot[n] = base[n]
+                else:
+                    for sl in slots:
+                        hist[n][sl] += 1
+            rot_wi += 1
 
     _balance_protected_slots(weeks, by_name, room_of, period, hist, last_slot, inputs.last_slot, n_old_weeks)
 
@@ -1536,7 +1543,7 @@ def mark_cover(roster: Roster, overrides=()) -> None:
                 if st.role not in ("rotating", "paired") or not st.name:
                     continue
                 c = week.cells.get((key, d))
-                if c is None or c.kind != "leave" or c.text == "Bank Holiday":
+                if c is None or c.kind != "leave" or c.text == "Bank Holiday" or c.text.startswith("Closed"):
                     continue
                 if working(week, key) or (prev is not None and working(prev, key)):
                     away.append(st.name)

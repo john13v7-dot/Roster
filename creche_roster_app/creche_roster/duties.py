@@ -327,9 +327,19 @@ def build_duty_roster(
         return None if prev is None else wi - prev
 
     weeks_out: List[Dict] = []
+    # `eff` counts the weeks the creche was open: a week closed on every day
+    # does not use up anyone's turn, so the no-repeat gaps and the tie-break
+    # order carry on from the last open week when it reopens.
+    eff = 0
     for wi in range(inputs.settings.weeks):
         monday = inputs.settings.roster_start + timedelta(weeks=wi)
         days = [monday + timedelta(days=i) for i in range(NDAYS)]
+        if all(d in inputs.settings.closure_days for d in days):
+            closed_rows: List[Dict] = [{"duty": duty, "people": []} for duty in CONTEXT_ROWS]
+            closed_rows += [{"duty": duty, "people": []} for duty in DUTY_SLOTS]
+            closed_rows += [{"duty": duty, "people": []} for duty, _ in FIXED_DUTIES]
+            weeks_out.append({"monday": monday, "assignments": closed_rows, "unfilled": [], "repeat_picks": []})
+            continue
         assigned_by_duty: Dict[str, List[str]] = {}
         repeat_picks: List[Dict] = []
 
@@ -343,7 +353,7 @@ def build_duty_roster(
             for ov in inputs.duty_overrides:
                 if ov.week != monday or assigned_by_duty.get(ov.duty) != [ov.name]:
                     continue
-                gap = weeks_since(ov.name, ov.duty, wi)
+                gap = weeks_since(ov.name, ov.duty, eff)
                 if gap is not None and gap < REPEAT_GAP_WEEKS:
                     repeat_picks.append({"duty": ov.duty, "name": ov.name, "weeks_ago": gap})
         else:
@@ -367,7 +377,7 @@ def build_duty_roster(
                     continue
                 if ov.duty in STRICT_DUTIES and ov_slot not in DUTY_ELIGIBLE_SLOTS[ov.duty]:
                     continue
-                gap = weeks_since(ov.name, ov.duty, wi)
+                gap = weeks_since(ov.name, ov.duty, eff)
                 if gap is not None and gap < REPEAT_GAP_WEEKS:
                     repeat_picks.append({"duty": ov.duty, "name": ov.name, "weeks_ago": gap})
                 remaining.remove(ov.name)
@@ -379,7 +389,7 @@ def build_duty_roster(
             # always resolving them the same way) plus one "leave blank"
             # column per duty, so there's always a valid answer.
             open_duties = [d for d in DUTY_SLOTS if d not in assigned_by_duty]
-            offset = wi % len(pool) if pool else 0
+            offset = eff % len(pool) if pool else 0
             tie_order = pool[offset:] + pool[:offset]
             people = [n for n in tie_order if n in remaining and slot_of.get(n)]
             keep = keep_weeks.get(monday.isoformat()) or {}
@@ -395,7 +405,7 @@ def build_duty_roster(
                 min_index = SLOTS.index(DUTY_MIN_SLOT[duty])
                 kept_list = keep.get(duty) or []
                 for k, n in enumerate(people):
-                    gap = weeks_since(n, duty, wi)
+                    gap = weeks_since(n, duty, eff)
                     kept = (len(kept_list) > 1 and kept_list[1] == n) if is_extra else (bool(kept_list) and kept_list[0] == n)
                     if (SLOTS.index(slot_of[n]) < min_index
                             or (duty in STRICT_DUTIES and slot_of[n] not in DUTY_ELIGIBLE_SLOTS[duty])
@@ -431,7 +441,7 @@ def build_duty_roster(
 
         for duty, names in assigned_by_duty.items():
             for n in names:
-                remember(n, duty, wi)
+                remember(n, duty, eff)
 
         unfilled = [duty for duty in DUTY_SLOTS if duty not in assigned_by_duty]
 
@@ -447,6 +457,7 @@ def build_duty_roster(
             "monday": monday, "assignments": assignments, "unfilled": unfilled,
             "repeat_picks": repeat_picks,
         })
+        eff += 1
     return weeks_out
 
 

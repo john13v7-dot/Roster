@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from openpyxl import load_workbook  # noqa: F401  (excel_io needs it importable)
 
-from creche_roster.db_import import build_inputs_from_db
+from creche_roster.db_import import build_inputs_from_db, closure_days_from_docs
 from creche_roster.duties import build_duty_roster, duty_fairness, duty_pool
 from creche_roster.engine import build_roster
 from creche_roster.excel_io import write_roster_only
@@ -81,7 +81,9 @@ def _prior_slots(db_export: dict, settings) -> dict:
 def build(db_export: dict, roster_start: date) -> tuple:
     base = sample_inputs(roster_start)
     # Days the creche is closed (bank holidays), same as the live page's settings.
-    base.settings = dataclasses.replace(base.settings, closure_days={date(2026, 10, 26): "Bank Holiday"})
+    closures = {date(2026, 10, 26): "Bank Holiday"}
+    closures.update(closure_days_from_docs(db_export.get("closures", [])))
+    base.settings = dataclasses.replace(base.settings, closure_days=closures)
     # No carried-over history by default: each build's own 4 weeks are the
     # whole fairness picture, balanced among themselves - not skewed by
     # whatever was worked before the window (the Fairness screen only ever
