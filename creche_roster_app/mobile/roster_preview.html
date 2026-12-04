@@ -3050,11 +3050,10 @@
           txt.textContent = dcell.text || '—';
           pill.appendChild(lbl);
           pill.appendChild(txt);
-          if((dcell.cover_for && dcell.cover_for.length) || dcell.note || dcell.part){
+          if((dcell.cover_for && dcell.cover_for.length) || dcell.note){
             var cv = document.createElement('div');
             cv.style.cssText = 'font-size:9px;line-height:1.1;margin-top:2px;font-weight:700;color:var(--adjusted-ink);';
-            cv.textContent = dcell.note || ((dcell.cover_for && dcell.cover_for.length) ? ('covers ' + dcell.cover_for.join(', ')) : '') ;
-            if(dcell.part) cv.textContent = (cv.textContent ? cv.textContent + ' · ' : '') + dcell.part;
+            cv.textContent = dcell.note || ('covers ' + dcell.cover_for.join(', '));
             pill.appendChild(cv);
           }
           pills.appendChild(pill);
@@ -3354,7 +3353,7 @@
       var tableY = printHeader(doc, 'STAFF ROSTER', 'Weekly Roster', weekIndices.length > 1, week.label, 11, [33,28,26], 0, 60);
       var body = week.people.map(function(p){
         return [dispName(p.name) + (p.role === 'vacant' ? '  (vacant)' : '')].concat(
-          p.days.map(function(d){ return (d.text || '—') + (d.part ? ' (' + d.part + ')' : ''); })
+          p.days.map(function(d){ return d.text || '—'; })
         );
       });
       doc.autoTable({
@@ -3420,7 +3419,7 @@
       });
       week.people.forEach(function(p){
         var row = ws.addRow([dispName(p.name) + (p.role === 'vacant' ? '  (vacant)' : '')].concat(
-          p.days.map(function(d){ return (d.text || '') + (d.part ? ' (' + d.part + ')' : ''); })
+          p.days.map(function(d){ return d.text || ''; })
         ));
         p.days.forEach(function(d, di){
           var style = (d.kind === 'shift' && d.part && !d.adjusted) ? cellFill('leave', d.part, false) : cellFill(d.kind, d.text, d.adjusted);
@@ -4442,14 +4441,14 @@
       bw.people.forEach(function(pp){ if(pp.name) bmap[pp.name] = pp; });
       w.people.forEach(function(pp){
         if(!pp.name) return;
-        var at = pp.days.map(function(d){ return d.text + (d.part ? ' (' + d.part + ')' : ''); });
+        var at = pp.days.map(function(d){ return d.text; });
         var bp = bmap[pp.name];
         if(!bp){
           if(at.every(function(t){ return !t || t === 'Not yet started' || t === '—' || t === 'Bank Holiday'; })) return;
           res.shifts.push({week: w.label, wi: wi, name: pp.name, from: null, to: describeDays(at)});
           return;
         }
-        var bt = bp.days.map(function(d){ return d.text + (d.part ? ' (' + d.part + ')' : ''); });
+        var bt = bp.days.map(function(d){ return d.text; });
         if(JSON.stringify(bt) !== JSON.stringify(at)) res.shifts.push({week: w.label, wi: wi, name: pp.name, from: describeDays(bt), to: describeDays(at)});
       });
       var bd = (before.summary.duties || [])[wi], ad = (after.summary.duties || [])[wi];
