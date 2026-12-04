@@ -622,3 +622,75 @@ class CoverNotesAndLookahead(unittest.TestCase):
         locked2[first][date(2026, 11, 16).isoformat()] = "early"   # they open next week
         r2 = bpr(inputs(date(2026, 11, 9), 2, leave=leave), locked2, rng)
         self.assertNotEqual(monday_coverer(r2), first)
+
+
+class HalfDayLeave(unittest.TestCase):
+    """4 hours' work, an hour off: a morning off means back 5 hours after the
+    start; an afternoon off means the first 4 hours, then home. Only the
+    opening (morning off) or closing (afternoon off) cover is affected."""
+
+    def _roster(self, name, part, day_index=2, weeks=1):
+        inp = inputs(date(2026, 11, 9), weeks)
+        d = date(2026, 11, 9) + timedelta(days=day_index)
+        inp.part_leave = [Leave(name, d, d, "Holiday", part)]
+        return inp, build_roster(inp), d
+
+    def _who(self, base, slot, wi=0):
+        return [n for n in ROT if week_slot(base, wi, n) == slot]
+
+    def test_morning_off_for_the_early_shift_is_back_at_12_30_and_opening_is_covered(self):
+        base = build_roster(inputs(date(2026, 11, 9), 1))
+        opener = self._who(base, "early")[0]
+        inp, r, d = self._roster(opener, "am")
+        cell = r.weeks[0].cells[(opener, d)]
+        self.assertEqual((cell.kind, cell.text, cell.part_label), ("shift", "12:30 – 4:30", "Holiday – morning off"))
+        # nobody breaches opening cover: someone else moved up to 7:30 that day
+        self.assertFalse([c for c in r.checks if c.level == "BREACH" and c.day == d])
+        movers = [n for n in ROT if n != opener and r.weeks[0].cells[(n, d)].slot == "early"
+                  and base.weeks[0].cells[(n, d)].slot != "early"]
+        self.assertEqual(len(movers), 1, movers)
+
+    def test_afternoon_off_for_the_late_shift_works_9_to_1_and_closing_is_covered(self):
+        base = build_roster(inputs(date(2026, 11, 9), 1))
+        closer = self._who(base, "late")[0]
+        inp, r, d = self._roster(closer, "pm")
+        cell = r.weeks[0].cells[(closer, d)]
+        self.assertEqual((cell.kind, cell.text, cell.part_label), ("shift", "9:00 – 1:00", "Holiday – afternoon off"))
+        self.assertFalse([c for c in r.checks if c.level == "BREACH" and c.day == d])
+        movers = [n for n in ROT if n != closer and r.weeks[0].cells[(n, d)].slot == "late"
+                  and base.weeks[0].cells[(n, d)].slot != "late"]
+        self.assertEqual(len(movers), 1, movers)
+
+    def test_a_half_day_on_a_middle_shift_changes_nobody_else(self):
+        base = build_roster(inputs(date(2026, 11, 9), 1))
+        mid = self._who(base, "mid1")[0]
+        inp, r, d = self._roster(mid, "am")
+        self.assertEqual(r.weeks[0].cells[(mid, d)].text, "1:00 – 5:00")      # 8:00 start, back at 13:00
+        for n in ROT:
+            for dd in r.weeks[0].days:
+                self.assertEqual(r.weeks[0].cells[(n, dd)].slot, base.weeks[0].cells[(n, dd)].slot, (n, dd))
+
+    def test_the_rest_of_the_rotation_is_not_touched(self):
+        base = build_roster(inputs(date(2026, 11, 9), 3))
+        mid = self._who(base, "mid1")[0]
+        inp, r, d = self._roster(mid, "pm", weeks=3)
+        self.assertEqual(r.weeks[0].cells[(mid, d)].text, "8:00 – 12:00")
+        for wi in (1, 2):
+            for n in ROT:
+                self.assertEqual(week_slot(r, wi, n), week_slot(base, wi, n), (wi, n))
+
+
+class HalfDayCoverNote(unittest.TestCase):
+    def test_the_cover_for_a_half_day_names_the_person_who_is_part_away(self):
+        base = build_roster(inputs(date(2026, 11, 9), 1))
+        opener = next(n for n in ROT if week_slot(base, 0, n) == "early")
+        inp = inputs(date(2026, 11, 9), 1)
+        d = date(2026, 11, 11)
+        inp.part_leave = [Leave(opener, d, d, "Sick", "am")]
+        r = build_roster(inp)
+        from creche_roster.engine import mark_cover
+        mark_cover(r, [])
+        who = [n for n in ROT if n != opener and r.weeks[0].cells[(n, d)].slot == "early"
+               and base.weeks[0].cells[(n, d)].slot != "early"]
+        self.assertEqual(len(who), 1)
+        self.assertEqual(r.weeks[0].cells[(who[0], d)].saved_cover, [opener])

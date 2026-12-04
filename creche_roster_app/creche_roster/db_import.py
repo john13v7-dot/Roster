@@ -49,6 +49,7 @@ def _leave_from_doc(doc: Dict[str, Any]) -> Leave:
         start=parse_date(doc["start"]),
         end=parse_date(doc["end"]) if doc.get("end") else None,
         kind=doc.get("kind") or "Leave",
+        part=doc.get("part") or "",
     )
 
 
@@ -125,7 +126,9 @@ def build_inputs_from_db(
 ) -> Inputs:
     ordered = sorted(staff_docs, key=lambda d: d.get("order", 0))
     staff = [_staff_from_doc(d) for d in ordered]
-    leave = [_leave_from_doc(d) for d in leave_docs]
+    all_leave = [_leave_from_doc(d) for d in leave_docs]
+    leave = [lv for lv in all_leave if not lv.part]
+    part_leave = [lv for lv in all_leave if lv.part]
     history = _seed_new_joiner_history(staff, history)
 
     # "transfers" carries two different request shapes from the app: a
@@ -144,6 +147,7 @@ def build_inputs_from_db(
         settings=settings,
         staff=staff,
         leave=leave,
+        part_leave=part_leave,
         overrides=overrides,
         duty_overrides=duty_overrides,
         history=history,

@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from typing import Dict, List, Optional, Tuple
 
 from .models import (
@@ -1368,6 +1368,22 @@ def build_roster(inputs: Inputs) -> Roster:
                 and fb_assignment.kind == "static"
             )
 
+            # Half days: the person is at work, but a morning off means they are not
+            # there for the opening and an afternoon off means they are not there
+            # for the closing. For the cover counts only, such a person is treated
+            # as on a middle shift and cannot be moved.
+            part_today: Dict[str, Tuple[str, str]] = {}
+            for lv in inputs.part_leave:
+                if lv.covers(d) and lv.name in slot_of:
+                    part_today[lv.name] = (lv.part, lv.kind)
+            real_slot: Dict[str, str] = {}
+            for n, (pt, _kind) in part_today.items():
+                if pt == "am" and slot_of[n] == "early":
+                    real_slot[n], slot_of[n] = "early", "mid1"
+                elif pt == "pm" and slot_of[n] == "late":
+                    real_slot[n], slot_of[n] = "late", "mid2"
+            frozen = set(overridden) | set(real_slot)
+
             for floor in s.floors:
                 need = _needs(floor, s)
                 fallback_covering = False
@@ -1393,10 +1409,10 @@ def build_roster(inputs: Inputs) -> Roster:
                         # behalf. If the manager wants their hours to actually
                         # show as later that day, that's a manual override she
                         # types in herself, same as any other change.
-                _repair_floor(d, floor, slot_of, overridden, by_name, s, cost_fn, checks, wi, need=need, room_of=room_of, adjusted=adjusted,
+                _repair_floor(d, floor, slot_of, frozen, by_name, s, cost_fn, checks, wi, need=need, room_of=room_of, adjusted=adjusted,
                               new_rules=new_rules, cover_count=cover_count, recent=recent_cover, lookahead=inputs.lookahead)
                 if fallback_covering:
-                    _cap_late_for_fallback(d, floor, slot_of, overridden, by_name, s, need, cost_fn, checks, wi, fb, room_of=room_of, adjusted=adjusted)
+                    _cap_late_for_fallback(d, floor, slot_of, frozen, by_name, s, need, cost_fn, checks, wi, fb, room_of=room_of, adjusted=adjusted)
                 _check_floor(d, floor, slot_of, by_name, s, checks, wi, need=need)
                 if new_rules and not away_today:
                     for mid in ("mid1", "mid2"):
@@ -1407,7 +1423,11 @@ def build_roster(inputs: Inputs) -> Roster:
                                 if kind not in kinds:
                                     mix_days.setdefault((mid, label), []).append(d)
 
-            _check_rooms(d, slot_of, room_of, s.shifts, checks, wi)
+            # A half-day person is left out of the same-room check that day (they are
+            # not there for that start).
+            _check_rooms(d, {n: sl for n, sl in slot_of.items() if n not in real_slot}, room_of, s.shifts, checks, wi)
+            for n, sl in real_slot.items():
+                slot_of[n] = sl
 
             def away_today(slot_wanted):
                 # rotating colleagues away today whose own slot is the one being covered
@@ -1420,7 +1440,8 @@ def build_roster(inputs: Inputs) -> Roster:
                 ]
                 # (an absent person's own slot: this week's plan, else the saved plan)
                 same = [o for o in away if (base.get(o) or inputs.lookahead.get(o, {}).get(d.isoformat())) == slot_wanted]
-                return same or away
+                part_gap = [o for o, rs in real_slot.items() if rs == slot_wanted]   # half day: not there for this opening / closing
+                return same or part_gap or away
 
             for name, slot in slot_of.items():
                 if name in adjusted:
@@ -1428,8 +1449,21 @@ def build_roster(inputs: Inputs) -> Roster:
                 else:
                     note_cover = list(inputs.cover_notes.get(name, {}).get(d.isoformat(), [])) \
                         if inputs.lookahead.get(name, {}).get(d.isoformat()) == slot else []
+                text, part_label = s.shifts[slot].label, ""
+                if name in part_today:
+                    pt, pkind = part_today[name]
+                    sh = s.shifts[slot]
+                    start_min = sh.start.hour * 60 + sh.start.minute
+                    end_min = sh.end.hour * 60 + sh.end.minute
+                    if pt == "am":      # 4 hours' work, then an hour off: back 5 hours after the start
+                        text = f"{t12(time((start_min + 300) // 60 % 24, (start_min + 300) % 60))} – {t12(sh.end)}"
+                        part_label = f"{pkind} – morning off"
+                    else:               # works the first 4 hours, then goes home
+                        text = f"{t12(sh.start)} – {t12(time((start_min + 240) // 60 % 24, (start_min + 240) % 60))}"
+                        part_label = f"{pkind} – afternoon off"
                 cells[(name, d)] = Assignment(
-                    "shift", slot, s.shifts[slot].label,
+                    "shift", slot, text,
+                    part_label=part_label,
                     saved_cover=note_cover,
                     overridden=name in overridden,
                     # Highlighted whenever this cell isn't what the normal

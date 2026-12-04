@@ -1444,6 +1444,21 @@
         // extended below (unless overridden) to say so.
         var fbAvailable = !!(fb && byName[fb] && fbAssignment && fbAssignment.kind === 'static');
 
+        // Half days: the person is at work, but a morning off means they are not
+        // there for the opening and an afternoon off means they are not there for
+        // the closing. For the cover counts only, such a person is treated as on a
+        // middle shift and cannot be moved.
+        var partToday = {};
+        (inputs.part_leave || []).forEach(function (lv) {
+          if (lv.start <= d && (lv.end == null || d <= lv.end) && Object.prototype.hasOwnProperty.call(slotOf, lv.name)) partToday[lv.name] = [lv.part, lv.kind];
+        });
+        var realSlot = {}, frozen = new Set(overridden);
+        Object.keys(partToday).forEach(function (n) {
+          var pt = partToday[n][0];
+          if (pt === 'am' && slotOf[n] === 'early') { realSlot[n] = 'early'; slotOf[n] = 'mid1'; frozen.add(n); }
+          else if (pt === 'pm' && slotOf[n] === 'late') { realSlot[n] = 'late'; slotOf[n] = 'mid2'; frozen.add(n); }
+        });
+
         s.floors.forEach(function (floor) {
           var need = needs(floor, s);
           var fallbackCovering = false;
@@ -1464,8 +1479,8 @@
               // that's a manual override she types in herself.
             }
           }
-          repairFloor(d, floor, slotOf, overridden, byName, s, costFn, checks, wi, need, roomOf, adjusted, newRules, coverCount, recentCover, inputs.lookahead);
-          if (fallbackCovering) capLateForFallback(d, floor, slotOf, overridden, byName, s, need, costFn, checks, wi, fb, roomOf, adjusted);
+          repairFloor(d, floor, slotOf, frozen, byName, s, costFn, checks, wi, need, roomOf, adjusted, newRules, coverCount, recentCover, inputs.lookahead);
+          if (fallbackCovering) capLateForFallback(d, floor, slotOf, frozen, byName, s, need, costFn, checks, wi, fb, roomOf, adjusted);
           checkFloor(d, floor, slotOf, byName, s, checks, wi, need);
           if (newRules && !awayToday) {
             ['mid1', 'mid2'].forEach(function (mid) {
@@ -1481,7 +1496,12 @@
           }
         });
 
-        checkRooms(d, slotOf, roomOf, s.shifts, checks, wi);
+        // A half-day person is left out of the same-room check that day (they are not
+        // there for that start).
+        var slotsForRooms = {};
+        Object.keys(slotOf).forEach(function (n) { if (!Object.prototype.hasOwnProperty.call(realSlot, n)) slotsForRooms[n] = slotOf[n]; });
+        checkRooms(d, slotsForRooms, roomOf, s.shifts, checks, wi);
+        Object.keys(realSlot).forEach(function (n) { slotOf[n] = realSlot[n]; });
 
         // rotating colleagues away today whose own slot is the one being covered
         // (all of them if none can be matched)
@@ -1493,7 +1513,8 @@
                 oc.text !== 'Maternity Leave' && (oc.text || '').indexOf('Closed') !== 0) away.push(oo);
           }
           var same = away.filter(function (o) { return (base[o] || ((inputs.lookahead && inputs.lookahead[o]) || {})[d]) === slotWanted; });
-          return same.length ? same : away;
+          var partGap = Object.keys(realSlot).filter(function (o) { return realSlot[o] === slotWanted; }); // half day: not there for this opening / closing
+          return same.length ? same : partGap.length ? partGap : away;
         };
         for (var name in slotOf) {
           var slot = slotOf[name];
@@ -1501,7 +1522,13 @@
           var noteCover = [];
           if (adjusted.has(name)) noteCover = awayToday(slot);
           else if (inputs.lookahead && inputs.lookahead[name] && inputs.lookahead[name][d] === slot && inputs.cover_notes && inputs.cover_notes[name] && inputs.cover_notes[name][d]) noteCover = inputs.cover_notes[name][d].slice();
-          cells.set(cellKey(name, d), { kind: 'shift', slot: slot, text: shiftLabel(s.shifts[slot]), overridden: overridden.has(name), adjusted: wasAdjusted, saved_cover: noteCover });
+          var cellText = shiftLabel(s.shifts[slot]), partLabel = '';
+          if (Object.prototype.hasOwnProperty.call(partToday, name)) {
+            var psh = s.shifts[slot];
+            if (partToday[name][0] === 'am') { cellText = t12((psh.start + 300) % 1440) + ' – ' + t12(psh.end); partLabel = partToday[name][1] + ' – morning off'; }
+            else { cellText = t12(psh.start) + ' – ' + t12((psh.start + 240) % 1440); partLabel = partToday[name][1] + ' – afternoon off'; }
+          }
+          cells.set(cellKey(name, d), { kind: 'shift', slot: slot, text: cellText, part_label: partLabel, overridden: overridden.has(name), adjusted: wasAdjusted, saved_cover: noteCover });
         }
       });
 
@@ -1923,7 +1950,7 @@
       room_from: doc.roomFrom || null, prev_room: doc.prevRoom || '',
     };
   }
-  function leaveFromDoc(doc) { return { name: doc.name, start: doc.start, end: doc.end || null, kind: doc.kind || 'Leave' }; }
+  function leaveFromDoc(doc) { return { name: doc.name, start: doc.start, end: doc.end || null, kind: doc.kind || 'Leave', part: doc.part || '' }; }
   function overrideFromTransferDoc(doc) {
     var note = doc.swap && doc.swapWith ? 'swapped with ' + doc.swapWith : doc.manual ? 'adjusted' : '';
     return { name: doc.name, start: doc.start, end: doc.end || null, slot: doc.slot || null, text: doc.text || '', note: note };
@@ -1950,12 +1977,14 @@
   function buildInputsFromDb(settings, staffDocs, leaveDocs, transferDocs, history, lastSlot, dutyOverrideDocs, priorSlots) {
     var ordered = staffDocs.slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
     var staff = ordered.map(staffFromDoc);
-    var leave = leaveDocs.map(leaveFromDoc);
+    var allLeave = leaveDocs.map(leaveFromDoc);
+    var leave = allLeave.filter(function (lv) { return !lv.part; });
+    var partLeave = allLeave.filter(function (lv) { return !!lv.part; }); // half days: the person is still at work
     history = seedNewJoinerHistory(staff, history);
     var overrides = transferDocs.filter(function (d) { return d.slot || d.text; }).map(overrideFromTransferDoc);
     var dutyOverrides = (dutyOverrideDocs || []).map(dutyOverrideFromDoc);
     return {
-      settings: settings, staff: staff, leave: leave, overrides: overrides,
+      settings: settings, staff: staff, leave: leave, part_leave: partLeave, overrides: overrides,
       duty_overrides: dutyOverrides, history: history, last_slot: lastSlot, prior_slots: priorSlots || {},
     };
   }
@@ -1978,7 +2007,7 @@
         if (!label) return;
         var daysOut = week.days.map(function (d) {
           var c = week.cells.get(cellKey(key, d));
-          return { text: c.text || '', kind: c.kind, adjusted: !!c.adjusted, cover_for: c.cover_for || [], note: c.note || '' };
+          return { text: c.text || '', kind: c.kind, adjusted: !!c.adjusted, cover_for: c.cover_for || [], note: c.note || '', part: c.part_label || '' };
         });
         people.push({ name: label, role: st.role, days: daysOut });
         if (st.role !== 'vacant' && week.days.some(function (d) {

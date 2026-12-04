@@ -97,6 +97,7 @@ class Leave:
     start: date
     end: Optional[date]  # None = open ended (until the person is back)
     kind: str = "Leave"
+    part: str = ""  # "" = whole day; "am" = morning off; "pm" = afternoon off
 
     def covers(self, d: date) -> bool:
         return self.start <= d and (self.end is None or d <= self.end)
@@ -148,6 +149,9 @@ class Inputs:
     # that a new leave opens keeps everyone else where they were and moves
     # only as many people as the cover rules truly need.
     soft_slots: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    # Half-day leave (morning or afternoon off). Kept apart from `leave` because the
+    # person is still at work: only the opening / closing cover is affected.
+    part_leave: List[Leave] = field(default_factory=list)
     # {name: {iso_date: slot}}: the saved plan for the whole window, used only to
     # look ahead - e.g. not to pick someone for cover this week if they open
     # next week.
@@ -166,6 +170,7 @@ class Assignment:
     adjusted: bool = False  # this day's slot was moved to cover for someone else's absence
     cover_for: List[str] = field(default_factory=list)  # who they are covering, when that is why it is highlighted
     note: str = ""  # "swapped with X" / "adjusted" for a manual change that is kept coloured
+    part_label: str = ""  # e.g. "Holiday – morning off" for a half day (the shift cell then shows the hours worked)
     saved_cover: List[str] = field(default_factory=list)  # who this cover shift is covering (saved with the roster)
 
 
